@@ -1,0 +1,63 @@
+#!/bin/bash
+# Effect3 Task Tracker - Service Control
+# Usage: ./effect3 start|stop|restart|status|logs
+
+SERVICE="com.effect3.tasktracker"
+PLIST="$HOME/Library/LaunchAgents/$SERVICE.plist"
+LOG_DIR="$(dirname "$0")/logs"
+
+case "$1" in
+  start)
+    launchctl load "$PLIST" 2>/dev/null
+    sleep 1
+    if curl -s http://localhost:3000/api/dashboard > /dev/null 2>&1; then
+      echo "✅ Effect3 Task Tracker started → http://localhost:3000"
+    else
+      echo "⚠️  Starting... check 'effect3 status' in a few seconds"
+    fi
+    ;;
+  stop)
+    launchctl unload "$PLIST" 2>/dev/null
+    echo "🛑 Effect3 Task Tracker stopped"
+    ;;
+  restart)
+    launchctl unload "$PLIST" 2>/dev/null
+    sleep 1
+    launchctl load "$PLIST" 2>/dev/null
+    sleep 1
+    if curl -s http://localhost:3000/api/dashboard > /dev/null 2>&1; then
+      echo "🔄 Effect3 Task Tracker restarted → http://localhost:3000"
+    else
+      echo "⚠️  Restarting... check 'effect3 status' in a few seconds"
+    fi
+    ;;
+  status)
+    if curl -s http://localhost:3000/api/dashboard > /dev/null 2>&1; then
+      DATA=$(curl -s http://localhost:3000/api/dashboard)
+      DAYS=$(echo "$DATA" | python3 -c "import sys,json; print(json.load(sys.stdin)['campaign']['daysLeft'])" 2>/dev/null)
+      TASKS=$(echo "$DATA" | python3 -c "import sys,json; d=json.load(sys.stdin)['tasks']; print(f\"{d['completed']}/{d['total']}\")" 2>/dev/null)
+      echo "✅ RUNNING → http://localhost:3000"
+      echo "   📅 Days left: $DAYS"
+      echo "   📋 Tasks done: $TASKS"
+    else
+      echo "❌ NOT RUNNING — use './effect3 start' to start"
+    fi
+    ;;
+  logs)
+    echo "=== Recent Logs ==="
+    tail -20 "$LOG_DIR/app.log" 2>/dev/null
+    echo ""
+    echo "=== Recent Errors ==="
+    tail -10 "$LOG_DIR/error.log" 2>/dev/null
+    ;;
+  *)
+    echo "Effect3 Task Tracker Control"
+    echo "Usage: ./effect3 [start|stop|restart|status|logs]"
+    echo ""
+    echo "  start    Start the tracker service"
+    echo "  stop     Stop the tracker service"
+    echo "  restart  Restart the tracker service"
+    echo "  status   Check if running + quick stats"
+    echo "  logs     View recent logs"
+    ;;
+esac
