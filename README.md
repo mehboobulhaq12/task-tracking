@@ -6,8 +6,10 @@
 
 ## Features
 
-- **📊 Dashboard** — Real-time countdown, progress tracking, daily tasks at a glance
-- **📋 Task Management** — Categories: Content, LinkedIn, Reddit, Instagram, Facebook, Lead Gen
+- **🏢 Workspace Foundation** — Personal or team workspace onboarding, workspace switcher, invite codes, and role-aware shell
+- **🏠 Premium SaaS Shell** — Home, My Tasks, Projects, Calendar, Inbox, Workspace, and Meeting Notes navigation
+- **📊 Dashboard / Home** — Real-time countdown, progress tracking, daily tasks at a glance
+- **📋 Task Management** — Categories: Content, LinkedIn, Reddit, Instagram, Facebook, Lead Gen, with workspace-aware task ownership columns
 - **🤝 Client Pipeline** — Track prospects through your sales funnel (Prospect → Closed)
 - **⚡ Productivity Monitor** — Track active apps, filter productive vs. distracting time
 - **📱 Apple Reminders** — Auto-sync tasks to Apple Reminders (macOS)
@@ -28,6 +30,33 @@ npm start
 # Open in browser
 open http://localhost:3000
 ```
+
+If you want the same local SaaS-shaped route used in deployment planning:
+
+```bash
+APP_BASE_PATH=/tasktracker HOST=127.0.0.1 PORT=4231 npm start
+open http://localhost:4231/tasktracker/
+```
+
+## SaaS Foundation Notes
+
+- New signups create a personal workspace automatically
+- Authenticated users now receive `activeWorkspace`, `workspaces`, and `onboardingCompleted` in the session payload
+- If onboarding is incomplete, the app shows a focused workspace onboarding flow before opening the main shell
+- Team workspaces can be created after signup and switched from the sidebar workspace switcher
+- Workspace invites already support email invites, shareable links, and join codes at the API layer
+
+## Top-Level Sections
+
+- `Home`
+- `My Tasks`
+- `Projects`
+- `Calendar`
+- `Inbox`
+- `Workspace`
+- `Meeting Notes`
+
+The current branch implements the premium shell and workspace foundation first. Projects, Calendar, Inbox, and Meeting Notes are intentionally structured as polished SaaS sections with placeholder surfaces while later tracks add their full collaboration systems.
 
 ## Production Deployment Shape
 
