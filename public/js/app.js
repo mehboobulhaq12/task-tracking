@@ -5,32 +5,290 @@
 let currentPage = 'dashboard';
 let dashboardData = null;
 let productivityInterval = null;
+let notionSourceOptions = [];
+let notionSourceLookupInFlight = false;
+let notionSourceQuery = '';
+let notionDraftClientId = '';
+let notionDraftClientSecret = '';
+let notionDraftToken = '';
+let notionDraftDatabaseId = '';
+const PRODUCTIVITY_POLL_MS = 30000;
+const PRODUCTIVITY_MIN_LOG_SECONDS = 5;
+const PRODUCTIVITY_MAX_LOG_SECONDS = 90;
+let productivitySamplesToday = 0;
+let lastTrackedApp = '';
+let trackingActive = false;
+let trackingLastError = '';
+let productivityLastSample = null;
+let productivityLastSampledAt = 0;
+let productivityLastLoggedAt = 0;
+let currentUser = null;
+let authBootstrapped = false;
+let googleAuthClientId = '';
+let googleAuthReady = false;
+const APP_BASE_PATH = document.querySelector('meta[name="effect3-base-path"]')?.content || '';
+
+function withBasePath(path = '/') {
+  if (!APP_BASE_PATH) return path;
+  if (path === '/') return `${APP_BASE_PATH}/`;
+  if (path.startsWith('/')) return `${APP_BASE_PATH}${path}`;
+  return `${APP_BASE_PATH}/${path}`;
+}
+
+function assetUrl(path) {
+  return withBasePath(path.startsWith('/') ? path : `/${path}`);
+}
+
+function absoluteUrl(path) {
+  return `${window.location.origin}${withBasePath(path)}`;
+}
 
 // ---- Init ----
 document.addEventListener('DOMContentLoaded', () => {
-  registerServiceWorker();
-  requestNotificationPermission();
-  setupNavigation();
-  loadPage('dashboard');
-  startReminderChecker();
-  startProductivityTracker();
+  initializeApplication();
+});
 
-  // Check URL params
+async function initializeApplication() {
+  registerServiceWorker();
+  window.addEventListener('effect3:auth-required', handleAuthRequired);
+
+  try {
+    const session = await API.getSession();
+    googleAuthClientId = session.googleClientId || '';
+    googleAuthReady = Boolean(session.googleSigninReady);
+
+    if (session.authenticated && session.user) {
+      bootstrapAuthenticatedApp(session.user);
+    } else {
+      renderAuthScreen();
+    }
+  } catch (err) {
+    renderAuthScreen();
+  }
+}
+
+function bootstrapAuthenticatedApp(user) {
+  currentUser = user;
+  showAuthenticatedLayout();
+  renderCurrentUser();
+
+  if (!authBootstrapped) {
+    authBootstrapped = true;
+    requestNotificationPermission();
+    setupNavigation();
+    startReminderChecker();
+  }
+
+  if (!productivityInterval) {
+    startProductivityTracker();
+  }
+
+  handlePostAuthUrlParams();
+  loadPage(currentPage || 'dashboard');
+}
+
+function showAuthenticatedLayout() {
+  document.getElementById('auth-screen')?.classList.remove('active');
+  const appContainer = document.querySelector('.app-container');
+  if (appContainer) appContainer.style.display = 'flex';
+}
+
+function hideAuthenticatedLayout() {
+  const appContainer = document.querySelector('.app-container');
+  if (appContainer) appContainer.style.display = 'none';
+  document.getElementById('auth-screen')?.classList.add('active');
+}
+
+function handlePostAuthUrlParams() {
   const params = new URLSearchParams(window.location.search);
+
   if (params.get('google') === 'connected') {
     showToast('Google Calendar connected!', 'success');
-    window.history.replaceState({}, '', '/');
+    window.history.replaceState({}, '', withBasePath('/'));
+  }
+  if (params.get('notion') === 'connected') {
+    const mode = params.get('mode');
+    showToast(
+      mode === 'ready'
+        ? 'Notion connected and database selected!'
+        : 'Notion connected! Choose a shared database next.',
+      'success'
+    );
+    window.history.replaceState({}, '', withBasePath('/'));
+  }
+  if (params.get('notion') === 'error') {
+    showToast(decodeURIComponent(params.get('reason') || 'Notion authorization failed'), 'error');
+    window.history.replaceState({}, '', withBasePath('/'));
   }
   if (params.get('action') === 'add-task') {
     setTimeout(() => openTaskModal(), 500);
   }
-});
+}
+
+function renderCurrentUser() {
+  const accountEl = document.getElementById('sidebar-account');
+  if (!accountEl || !currentUser) return;
+
+  const initials = (currentUser.name || currentUser.email || '?')
+    .split(' ')
+    .map((part) => part[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+
+  accountEl.innerHTML = `
+    <div class="sidebar-user">
+      <div class="sidebar-user-avatar">${escapeHtml(initials)}</div>
+      <div class="sidebar-user-meta">
+        <div class="sidebar-user-name">${escapeHtml(currentUser.name || currentUser.email)}</div>
+        <div class="sidebar-user-email">${escapeHtml(currentUser.email)}</div>
+      </div>
+      <button class="btn btn-ghost btn-sm" onclick="logoutUser()">Logout</button>
+    </div>
+  `;
+}
+
+let authMode = 'login';
+
+function renderAuthScreen() {
+  hideAuthenticatedLayout();
+  const authScreen = document.getElementById('auth-screen');
+  if (!authScreen) return;
+
+  authScreen.innerHTML = `
+    <div class="auth-card">
+      <div class="auth-brand">
+        <img src="${assetUrl('/images/effect3-logo.png')}" alt="Effect3" class="auth-logo">
+        <div>
+          <div class="auth-title">Task Tracker</div>
+          <div class="auth-subtitle">Sign in to manage your own tasks, clients, reminders, and productivity data.</div>
+        </div>
+      </div>
+
+      <div class="auth-switcher">
+        <button class="auth-switch ${authMode === 'login' ? 'active' : ''}" onclick="setAuthMode('login')">Sign in</button>
+        <button class="auth-switch ${authMode === 'signup' ? 'active' : ''}" onclick="setAuthMode('signup')">Create account</button>
+      </div>
+
+      ${authMode === 'signup' ? `
+        <div class="form-group">
+          <label class="form-label">Full name</label>
+          <input type="text" class="form-input" id="auth-name" placeholder="Your name">
+        </div>
+      ` : ''}
+
+      <div class="form-group">
+        <label class="form-label">Email</label>
+        <input type="email" class="form-input" id="auth-email" placeholder="you@example.com">
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Password</label>
+        <input type="password" class="form-input" id="auth-password" placeholder="${authMode === 'signup' ? 'At least 8 characters' : 'Your password'}">
+      </div>
+
+      <button class="btn btn-primary auth-submit" onclick="submitAuthForm()">
+        ${authMode === 'signup' ? 'Create account' : 'Sign in'}
+      </button>
+
+      <div class="auth-divider"><span>or</span></div>
+      <div id="google-signin-button" class="google-signin-button"></div>
+      ${googleAuthClientId && googleAuthReady ? '' : '<p class="auth-note">Google sign-in will appear after the Google client is configured for this deployment.</p>'}
+    </div>
+  `;
+
+  initializeGoogleSignInButton();
+}
+
+function setAuthMode(mode) {
+  authMode = mode;
+  renderAuthScreen();
+}
+
+async function submitAuthForm() {
+  const email = document.getElementById('auth-email')?.value.trim();
+  const password = document.getElementById('auth-password')?.value || '';
+  const name = document.getElementById('auth-name')?.value.trim() || '';
+
+  try {
+    const result = authMode === 'signup'
+      ? await API.signup({ name, email, password })
+      : await API.login({ email, password });
+
+    showToast(authMode === 'signup' ? 'Account created!' : 'Signed in!', 'success');
+    bootstrapAuthenticatedApp(result.user);
+  } catch (err) {
+    showToast(err.message || 'Authentication failed', 'error');
+  }
+}
+
+function initializeGoogleSignInButton(retryCount = 0) {
+  const container = document.getElementById('google-signin-button');
+  if (!container || !googleAuthClientId || !googleAuthReady) return;
+
+  if (!window.google?.accounts?.id) {
+    if (retryCount < 10) {
+      setTimeout(() => initializeGoogleSignInButton(retryCount + 1), 300);
+    }
+    return;
+  }
+
+  container.innerHTML = '';
+  window.google.accounts.id.initialize({
+    client_id: googleAuthClientId,
+    callback: handleGoogleCredential
+  });
+  window.google.accounts.id.renderButton(container, {
+    theme: 'outline',
+    size: 'large',
+    text: 'continue_with',
+    shape: 'pill',
+    width: 320
+  });
+}
+
+async function handleGoogleCredential(response) {
+  try {
+    const result = await API.loginWithGoogle({ credential: response.credential });
+    showToast('Signed in with Google!', 'success');
+    bootstrapAuthenticatedApp(result.user);
+  } catch (err) {
+    showToast(err.message || 'Google sign-in failed', 'error');
+  }
+}
+
+async function logoutUser() {
+  try {
+    await API.logout();
+  } catch (err) {
+    // Ignore logout failures and still reset the local view.
+  }
+
+  currentUser = null;
+  lastTrackedApp = '';
+  productivityLastSample = null;
+  productivityLastSampledAt = 0;
+  productivityLastLoggedAt = 0;
+  trackingLastError = '';
+  if (productivityInterval) clearInterval(productivityInterval);
+  productivityInterval = null;
+  showToast('Signed out', 'success');
+  renderAuthScreen();
+}
+
+function handleAuthRequired() {
+  if (!currentUser) return;
+  currentUser = null;
+  if (productivityInterval) clearInterval(productivityInterval);
+  productivityInterval = null;
+  renderAuthScreen();
+}
 
 // ---- Service Worker ----
 async function registerServiceWorker() {
   if ('serviceWorker' in navigator) {
     try {
-      await navigator.serviceWorker.register('/sw.js');
+      await navigator.serviceWorker.register(withBasePath('/sw.js'));
     } catch (err) {
       console.error('SW registration failed:', err);
     }
@@ -48,8 +306,8 @@ function showNotification(title, body) {
   if ('Notification' in window && Notification.permission === 'granted') {
     new Notification(title, {
       body,
-      icon: '/icons/icon-192.png',
-      badge: '/icons/icon-192.png'
+      icon: assetUrl('/icons/icon-192.png'),
+      badge: assetUrl('/icons/icon-192.png')
     });
   }
 }
@@ -81,6 +339,8 @@ function setupNavigation() {
 }
 
 function loadPage(page) {
+  if (!currentUser) return;
+
   currentPage = page;
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
   document.querySelector(`.nav-item[data-page="${page}"]`)?.classList.add('active');
@@ -411,6 +671,7 @@ function renderProductivityPage(data) {
   const productive = data.stats.find(s => s.category === 'productive');
   const neutral = data.stats.find(s => s.category === 'neutral');
   const distraction = data.stats.find(s => s.category === 'distraction');
+  productivitySamplesToday = data.stats.reduce((sum, stat) => sum + (stat.entries || 0), 0);
 
   const totalMinutes = (productive?.total_minutes || 0) + (neutral?.total_minutes || 0) + (distraction?.total_minutes || 0);
   const prodScore = totalMinutes > 0 ? Math.round(((productive?.total_minutes || 0) / totalMinutes) * 100) : 0;
@@ -424,14 +685,22 @@ function renderProductivityPage(data) {
       </div>
     </div>
 
-    <div class="card" style="margin-bottom:16px;padding:14px 20px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
-      <div style="display:flex;align-items:center;gap:8px">
-        <span style="width:10px;height:10px;border-radius:50%;background:var(--success);animation:pulse 2s infinite"></span>
-        <span style="font-size:13px;color:var(--text-secondary)">Live tracking every 30s</span>
-        <span style="font-size:13px" id="live-tracking-app">${lastTrackedApp ? lastTrackedApp : 'Starting...'}</span>
+    <div class="card" style="margin-bottom:16px;padding:14px 20px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:14px">
+      <div style="display:flex;flex-direction:column;gap:6px;min-width:260px">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span id="live-tracking-dot" style="width:10px;height:10px;border-radius:50%;background:${getTrackingIndicatorColor()};animation:pulse 2s infinite"></span>
+          <span style="font-size:13px;color:var(--text-secondary)" id="live-tracking-status">${escapeHtml(getTrackingStatusText())}</span>
+          <span style="font-size:13px" id="live-tracking-app">${escapeHtml(getTrackedActivityLabel())}</span>
+        </div>
+        <div style="font-size:12px;color:var(--text-muted)" id="live-tracking-meta">${escapeHtml(getTrackingMetaText())}</div>
       </div>
-      <div style="font-size:14px;font-weight:700;color:${prodScore >= 60 ? 'var(--success)' : prodScore >= 30 ? 'var(--warning)' : 'var(--danger)'}">
-        Focus Score: ${prodScore}%
+      <div style="text-align:right">
+        <div style="font-size:14px;font-weight:700;color:${prodScore >= 60 ? 'var(--success)' : prodScore >= 30 ? 'var(--warning)' : 'var(--danger)'}">
+          Focus Score: ${prodScore}%
+        </div>
+        <div style="font-size:12px;color:var(--text-muted);margin-top:4px">
+          ${productivitySamplesToday} samples logged today
+        </div>
       </div>
     </div>
 
@@ -522,21 +791,7 @@ function renderTimelineBars(timeline) {
 
 async function trackNow() {
   try {
-    const data = await API.getActiveWindow();
-    if (data.error) {
-      showToast(data.error, 'warning');
-      return;
-    }
-    await API.logProductivity({
-      app_name: data.app_name,
-      window_title: data.window_title || '',
-      url: data.url || '',
-      category: data.category,
-      duration_seconds: 30
-    });
-    const urlInfo = data.url ? ` — ${new URL(data.url).hostname}` : '';
-    showToast(`Tracked: ${data.app_name}${urlInfo} (${data.category})`, 'success');
-    if (currentPage === 'productivity') loadProductivity();
+    await captureAndTrackActiveWindow({ manual: true, notify: true });
   } catch (err) {
     showToast('Tracking not available', 'warning');
   }
@@ -567,23 +822,170 @@ async function logManualActivity() {
   }
 }
 
+function getTrackedActivityLabel() {
+  if (productivityLastSample?.app_name) {
+    const host = getHostnameFromUrl(productivityLastSample.url);
+    return host ? `${productivityLastSample.app_name} (${host})` : productivityLastSample.app_name;
+  }
+
+  return lastTrackedApp || 'Waiting for first sample';
+}
+
+function getTrackingIndicatorColor() {
+  if (trackingLastError) return 'var(--danger)';
+  if (document.hidden) return 'var(--warning)';
+  if (!trackingActive || !productivityLastSample) return 'var(--text-muted)';
+
+  return productivityLastSample.category === 'productive'
+    ? 'var(--success)'
+    : productivityLastSample.category === 'distraction'
+      ? 'var(--danger)'
+      : 'var(--warning)';
+}
+
+function getTrackingStatusText() {
+  if (trackingLastError) return `Tracking issue: ${trackingLastError}`;
+  if (document.hidden) return 'Tracking pauses while this tracker tab is hidden';
+  if (!trackingActive) return 'Live tracking is paused';
+  if (!productivityLastSample) return 'Preparing first desktop sample';
+
+  return `Desktop sampling every ${PRODUCTIVITY_POLL_MS / 1000}s while this tracker stays open`;
+}
+
+function getTrackingMetaText() {
+  const parts = [];
+
+  if (productivityLastLoggedAt) {
+    parts.push(`Last saved ${formatTimeOnly(productivityLastLoggedAt)}`);
+  } else {
+    parts.push('No sample saved yet');
+  }
+
+  if (productivityLastSampledAt) {
+    parts.push(`Last detected ${formatTimeOnly(productivityLastSampledAt)}`);
+  }
+
+  if (productivitySamplesToday) {
+    parts.push(`${productivitySamplesToday} samples today`);
+  }
+
+  return parts.join(' • ');
+}
+
+function updateLiveTrackingIndicator() {
+  const dotEl = document.getElementById('live-tracking-dot');
+  const statusEl = document.getElementById('live-tracking-status');
+  const appEl = document.getElementById('live-tracking-app');
+  const metaEl = document.getElementById('live-tracking-meta');
+
+  if (dotEl) dotEl.style.background = getTrackingIndicatorColor();
+  if (statusEl) statusEl.textContent = getTrackingStatusText();
+  if (appEl) appEl.textContent = getTrackedActivityLabel();
+  if (metaEl) metaEl.textContent = getTrackingMetaText();
+}
+
+function formatTimeOnly(timestamp) {
+  if (!timestamp) return '';
+
+  const date = timestamp instanceof Date ? timestamp : new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return '';
+
+  return date.toLocaleTimeString([], {
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit'
+  });
+}
+
+function getHostnameFromUrl(value) {
+  if (!value) return '';
+
+  try {
+    return new URL(value).hostname;
+  } catch (err) {
+    return '';
+  }
+}
+
 // ============================================
 // SETTINGS PAGE
 // ============================================
 async function loadSettings() {
   try {
-    const [settings, calStatus] = await Promise.all([
+    const ownerDefaults = {
+      connected: false,
+      hasCredentials: false,
+      expectedRedirectUri: absoluteUrl('/api/calendar/callback'),
+      authorized: false,
+      hasOAuthConfig: false,
+      hasToken: false,
+      dataSourceId: '',
+      databaseId: '',
+      workspaceName: '',
+      lastSyncedAt: '',
+      oauthRedirectUri: absoluteUrl('/api/notion/oauth/callback')
+    };
+
+    const [settings, calStatus, notionStatus] = await Promise.all([
       API.getSettings(),
-      API.getCalendarStatus()
+      currentUser?.role === 'owner' ? API.getCalendarStatus() : Promise.resolve(ownerDefaults),
+      currentUser?.role === 'owner' ? API.getNotionStatus() : Promise.resolve(ownerDefaults)
     ]);
-    renderSettingsPage(settings, calStatus);
+    renderSettingsPage(settings, calStatus, notionStatus);
   } catch (err) {
     showToast('Failed to load settings', 'error');
   }
 }
 
-function renderSettingsPage(settings, calStatus) {
+function formatIntegrationTimestamp(value) {
+  if (!value) return '';
+
+  const parsed = new Date(value.replace(' ', 'T'));
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+}
+
+function escapeHtml(value = '') {
+  return String(value).replace(/[&<>"']/g, (char) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  }[char]));
+}
+
+function renderSettingsPage(settings, calStatus, notionStatus) {
   const container = document.getElementById('page-settings');
+  const canManageIntegrations = currentUser?.role === 'owner';
+  const googleStatusClass = calStatus.connected ? 'connected' : calStatus.hasCredentials ? 'pending' : 'disconnected';
+  const googleStatusLabel = calStatus.connected ? 'Connected' : calStatus.hasCredentials ? 'Ready to connect' : 'Setup required';
+  const notionStatusClass = notionStatus.connected ? 'connected' : notionStatus.authorized ? 'pending' : notionStatus.hasOAuthConfig ? 'pending' : 'disconnected';
+  const notionStatusLabel = notionStatus.connected
+    ? 'Database selected'
+    : notionStatus.authorized
+      ? 'Authorized'
+      : notionStatus.hasOAuthConfig
+        ? 'Ready to connect'
+        : 'Opens on web';
+  const notionClientIdValue = notionDraftClientId || '';
+  const notionClientSecretValue = notionDraftClientSecret || '';
+  const notionDatabaseValue = notionDraftDatabaseId || notionStatus.dataSourceId || notionStatus.databaseId || '';
+  const showNotionSelector = notionStatus.authorized || notionStatus.connected || notionSourceOptions.length > 0 || notionDatabaseValue;
+  const notionSourceOptionsMarkup = notionSourceOptions.length
+    ? `
+      <div class="form-group">
+        <label class="form-label">Pick from shared Notion databases</label>
+        <select class="form-select" id="notion-source-select" onchange="selectNotionSource(this.value)">
+          <option value="">Select a database</option>
+          ${notionSourceOptions.map((source) => `
+            <option value="${escapeHtml(source.dataSourceId)}" ${notionDatabaseValue === source.dataSourceId ? 'selected' : ''}>
+              ${escapeHtml(source.title)}
+            </option>
+          `).join('')}
+        </select>
+      </div>
+    `
+    : '';
 
   container.innerHTML = `
     <div class="page-header">
@@ -616,38 +1018,150 @@ function renderSettingsPage(settings, calStatus) {
     <div class="card" style="margin-bottom:20px">
       <div class="card-header"><span class="card-title">🔗 Integrations</span></div>
 
-      <div class="settings-row">
-        <div>
-          <div class="settings-label">Google Calendar</div>
-          <div class="settings-desc">Sync tasks as calendar events with reminders</div>
-        </div>
-        <div style="display:flex;align-items:center;gap:12px">
-          <div class="connection-status">
-            <div class="status-dot ${calStatus.connected ? 'connected' : 'disconnected'}"></div>
-            ${calStatus.connected ? 'Connected' : 'Not connected'}
+      ${canManageIntegrations ? `
+      <div class="integration-panel">
+        <div class="settings-row">
+          <div>
+            <div class="settings-label">Google Calendar</div>
+            <div class="settings-desc">Sync tasks as calendar events with reminders</div>
           </div>
-          ${calStatus.connected ? `
-            <button class="btn btn-sm btn-secondary" onclick="syncGoogleCalendar()">Sync Now</button>
-            <button class="btn btn-sm btn-danger" onclick="disconnectGoogle()">Disconnect</button>
-          ` : `
-            <button class="btn btn-sm btn-primary" onclick="connectGoogleCalendar()">Connect</button>
-          `}
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:flex-end">
+            <div class="connection-status">
+              <div class="status-dot ${googleStatusClass}"></div>
+              ${googleStatusLabel}
+            </div>
+            ${calStatus.connected ? `
+              <button class="btn btn-sm btn-secondary" onclick="syncGoogleCalendar()">Sync Tasks</button>
+              <button class="btn btn-sm btn-danger" onclick="disconnectGoogle()">Disconnect</button>
+            ` : `
+              <button class="btn btn-sm btn-primary" onclick="connectGoogleCalendar()">Connect</button>
+            `}
+          </div>
         </div>
+        ${!calStatus.hasCredentials ? `
+          <div class="integration-note">
+            Add your Google OAuth client details in a local <code>credentials.json</code> file first, then click <strong>Connect</strong>.
+            Use the callback URL <code>${calStatus.expectedRedirectUri || absoluteUrl('/api/calendar/callback')}</code> while running the app locally.
+          </div>
+        ` : ''}
       </div>
 
-      <div class="settings-row">
-        <div>
-          <div class="settings-label">Apple Reminders</div>
-          <div class="settings-desc">Create reminders in Apple Reminders app (macOS)</div>
-        </div>
-        <div style="display:flex;align-items:center;gap:12px">
-          <div class="connection-status">
-            <div class="status-dot ${settings.apple_reminders_connected ? 'connected' : 'disconnected'}"></div>
-            ${settings.apple_reminders_connected ? 'Connected' : 'Not connected'}
+      <div class="integration-panel">
+        <div class="settings-row">
+          <div>
+            <div class="settings-label">Notion</div>
+            <div class="settings-desc">Connect once with Notion, then sync tasks into a shared database that appears in Notion Calendar.</div>
           </div>
-          <button class="btn btn-sm btn-primary" onclick="syncAppleReminders()">
-            ${settings.apple_reminders_connected ? 'Sync Now' : 'Connect & Sync'}
-          </button>
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:flex-end">
+            <div class="connection-status">
+              <div class="status-dot ${notionStatusClass}"></div>
+              ${notionStatusLabel}
+            </div>
+            ${notionStatus.connected ? `
+              <button class="btn btn-sm btn-secondary" onclick="syncNotionTasks()">Sync Tasks</button>
+              <button class="btn btn-sm btn-danger" onclick="disconnectNotion()">Disconnect</button>
+            ` : notionStatus.authorized ? `
+              <button class="btn btn-sm btn-secondary" onclick="loadNotionSources()">Find databases</button>
+              <button class="btn btn-sm btn-danger" onclick="disconnectNotion()">Disconnect</button>
+            ` : `
+              <button class="btn btn-sm btn-primary" onclick="connectNotionOAuth()">Connect with Notion</button>
+            `}
+          </div>
+        </div>
+        <div class="integration-note">
+          ${notionStatus.connected
+            ? 'Your Notion workspace is connected. Sync tasks whenever you want.'
+            : notionStatus.authorized
+              ? 'Your Notion workspace is connected. If tasks are not already linked, pick the shared database below once.'
+              : notionStatus.hasOAuthConfig
+                ? 'Click Connect with Notion and approve access in Notion.'
+                : 'Click Connect with Notion. It will open Notion in your browser. If this app is not configured yet, Notion will show the web setup page first.'}
+        </div>
+        ${notionStatus.workspaceName ? `
+          <div class="integration-subtle">Authorized workspace: ${escapeHtml(notionStatus.workspaceName)}</div>
+        ` : ''}
+        ${showNotionSelector ? `
+          <div class="form-group">
+            <label class="form-label">Find a shared Notion database</label>
+            <div class="integration-actions-row">
+              <input type="text" class="form-input" id="notion-search" value="${escapeHtml(notionSourceQuery)}" placeholder="Optional search term">
+              <button class="btn btn-sm btn-secondary" onclick="loadNotionSources()" ${notionSourceLookupInFlight || !notionStatus.authorized ? 'disabled' : ''}>
+                ${notionSourceLookupInFlight ? 'Searching...' : 'Find databases'}
+              </button>
+            </div>
+          </div>
+          ${notionSourceOptionsMarkup}
+          <div class="form-group">
+            <label class="form-label">Database or Data Source URL / ID</label>
+            <input type="text" class="form-input" id="notion-database" value="${escapeHtml(notionDatabaseValue)}" placeholder="https://www.notion.so/... or 32-character id">
+          </div>
+          <div class="integration-actions-row">
+            <button class="btn btn-sm btn-primary" onclick="saveNotionIntegration()" ${!notionStatus.authorized && !notionDraftToken ? 'disabled' : ''}>
+              Save Target Database
+            </button>
+          </div>
+        ` : ''}
+        <details class="integration-advanced">
+          <summary>Advanced setup</summary>
+          <div class="form-group" style="margin-top:12px">
+            <label class="form-label">Notion Public Integration Client ID</label>
+            <input type="text" class="form-input" id="notion-client-id" value="${escapeHtml(notionClientIdValue)}" placeholder="${notionStatus.hasOAuthConfig ? 'Saved locally. Paste a new one only to replace it.' : 'Your public integration client id'}">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Notion Public Integration Client Secret</label>
+            <div class="integration-actions-row">
+              <input type="password" class="form-input" id="notion-client-secret" value="${escapeHtml(notionClientSecretValue)}" placeholder="${notionStatus.hasOAuthConfig ? 'Saved locally. Paste a new one only to replace it.' : 'Your public integration client secret'}">
+              <button class="btn btn-sm btn-secondary" onclick="saveNotionOAuthConfig()">
+                Save OAuth Setup
+              </button>
+            </div>
+          </div>
+          <div class="integration-note">
+            In your Notion developer dashboard, create a <strong>Public</strong> integration and add this redirect URI:
+            <code>${notionStatus.oauthRedirectUri || absoluteUrl('/api/notion/oauth/callback')}</code>
+          </div>
+          <div class="form-group" style="margin-top:12px">
+            <label class="form-label">Internal integration token</label>
+            <input type="password" class="form-input" id="notion-token" value="${escapeHtml(notionDraftToken)}" placeholder="${notionStatus.hasToken ? 'Stored locally. Paste a new token only to replace it.' : 'secret_...'}">
+          </div>
+        </details>
+        ${notionStatus.lastSyncedAt ? `
+          <div class="integration-subtle">Last synced: ${formatIntegrationTimestamp(notionStatus.lastSyncedAt)}</div>
+        ` : ''}
+      </div>
+      ` : `
+      <div class="integration-panel">
+        <div class="settings-row">
+          <div>
+            <div class="settings-label">Workspace Integrations</div>
+            <div class="settings-desc">Google Calendar and Notion are currently managed only by the app owner.</div>
+          </div>
+          <div class="connection-status">
+            <div class="status-dot pending"></div>
+            Owner-only
+          </div>
+        </div>
+        <div class="integration-note">
+          Your personal tasks, clients, reminders, and productivity data remain private to your account. Shared integrations will be expanded to per-user connections next.
+        </div>
+      </div>
+      `}
+
+      <div class="integration-panel">
+        <div class="settings-row">
+          <div>
+            <div class="settings-label">Apple Reminders</div>
+            <div class="settings-desc">Create reminders in Apple Reminders app (macOS)</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:flex-end">
+            <div class="connection-status">
+              <div class="status-dot ${settings.apple_reminders_connected ? 'connected' : 'disconnected'}"></div>
+              ${settings.apple_reminders_connected ? 'Connected' : 'Not connected'}
+            </div>
+            <button class="btn btn-sm btn-primary" onclick="syncAppleReminders()">
+              ${settings.apple_reminders_connected ? 'Sync Now' : 'Connect & Sync'}
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -697,6 +1211,7 @@ async function syncGoogleCalendar() {
     showToast('Syncing...', 'warning');
     const result = await API.syncCalendar();
     showToast(`Synced ${result.synced} tasks to Google Calendar!`, 'success');
+    loadSettings();
   } catch (err) {
     showToast('Sync failed', 'error');
   }
@@ -725,6 +1240,123 @@ async function syncAppleReminders() {
     }
   } catch (err) {
     showToast('Apple Reminders sync failed', 'error');
+  }
+}
+
+async function saveNotionIntegration() {
+  const token = document.getElementById('notion-token')?.value.trim();
+  const databaseId = document.getElementById('notion-database')?.value.trim();
+  notionDraftToken = token;
+  notionDraftDatabaseId = databaseId;
+
+  if (!databaseId) {
+    showToast('Add your Notion database or data source URL/ID', 'warning');
+    return;
+  }
+
+  try {
+    const result = await API.configureNotion({ token, databaseId });
+    showToast(result.connected ? 'Notion connected!' : 'Notion saved', 'success');
+    loadSettings();
+  } catch (err) {
+    showToast(err.message || 'Failed to connect Notion', 'error');
+  }
+}
+
+async function saveNotionOAuthConfig() {
+  const clientId = document.getElementById('notion-client-id')?.value.trim();
+  const clientSecret = document.getElementById('notion-client-secret')?.value.trim();
+
+  notionDraftClientId = clientId;
+  notionDraftClientSecret = clientSecret;
+
+  if (!clientId || !clientSecret) {
+    showToast('Add your Notion public integration client ID and secret', 'warning');
+    return;
+  }
+
+  try {
+    await API.configureNotionOAuth({ clientId, clientSecret });
+    showToast('Notion OAuth setup saved', 'success');
+    loadSettings();
+  } catch (err) {
+    showToast(err.message || 'Failed to save Notion OAuth setup', 'error');
+  }
+}
+
+async function connectNotionOAuth() {
+  const clientId = document.getElementById('notion-client-id')?.value.trim();
+  const clientSecret = document.getElementById('notion-client-secret')?.value.trim();
+  notionDraftClientId = clientId;
+  notionDraftClientSecret = clientSecret;
+
+  try {
+    if (clientId && clientSecret) {
+      await API.configureNotionOAuth({ clientId, clientSecret });
+    }
+    window.location.assign(withBasePath('/api/notion/oauth/start'));
+  } catch (err) {
+    showToast(err.message || 'Failed to open the Notion web flow', 'error');
+  }
+}
+
+async function loadNotionSources() {
+  const token = document.getElementById('notion-token')?.value.trim() || notionDraftToken;
+  const databaseId = document.getElementById('notion-database')?.value.trim() || notionDraftDatabaseId;
+  const query = document.getElementById('notion-search')?.value.trim() || '';
+
+  notionDraftToken = token;
+  notionDraftDatabaseId = databaseId;
+  notionSourceQuery = query;
+  notionSourceLookupInFlight = true;
+  if (currentPage === 'settings') loadSettings();
+
+  try {
+    const result = await API.searchNotionSources({ token, query });
+    notionSourceOptions = result.results || [];
+    showToast(
+      notionSourceOptions.length
+        ? `Found ${notionSourceOptions.length} shared Notion database${notionSourceOptions.length === 1 ? '' : 's'}`
+        : 'No shared Notion databases found. Share the database with your integration first.',
+      notionSourceOptions.length ? 'success' : 'warning'
+    );
+  } catch (err) {
+    notionSourceOptions = [];
+    showToast(err.message || 'Failed to fetch Notion databases', 'error');
+  } finally {
+    notionSourceLookupInFlight = false;
+    if (currentPage === 'settings') loadSettings();
+  }
+}
+
+function selectNotionSource(value) {
+  const selected = notionSourceOptions.find((source) => source.dataSourceId === value || source.id === value);
+  notionDraftDatabaseId = selected ? selected.dataSourceId : value;
+  const input = document.getElementById('notion-database');
+  if (input) input.value = notionDraftDatabaseId;
+}
+
+async function syncNotionTasks() {
+  try {
+    showToast('Syncing tasks to Notion...', 'warning');
+    const result = await API.syncNotion();
+    const summary = `Created ${result.created}, updated ${result.updated}${result.failed ? `, failed ${result.failed}` : ''}`;
+    showToast(`Notion sync complete. ${summary}.`, result.failed ? 'warning' : 'success');
+    loadSettings();
+  } catch (err) {
+    showToast(err.message || 'Notion sync failed', 'error');
+  }
+}
+
+async function disconnectNotion() {
+  if (!confirm('Disconnect Notion and clear stored task page links?')) return;
+
+  try {
+    await API.disconnectNotion();
+    showToast('Notion disconnected', 'success');
+    loadSettings();
+  } catch (err) {
+    showToast('Failed to disconnect Notion', 'error');
   }
 }
 
@@ -1026,43 +1658,140 @@ function startReminderChecker() {
 }
 
 // ---- Productivity Tracker (every 30 seconds for accuracy) ----
-let lastTrackedApp = '';
-let trackingActive = false;
-
 function startProductivityTracker() {
   if (productivityInterval) clearInterval(productivityInterval);
   trackingActive = true;
+  trackingLastError = '';
 
-  // Track IMMEDIATELY on startup
-  trackActiveWindow();
+  // Capture immediately so the next interval can attribute real elapsed time.
+  captureAndTrackActiveWindow();
 
-  // Then track every 30 seconds
   productivityInterval = setInterval(() => {
-    trackActiveWindow();
-  }, 30000); // 30 seconds
+    if (document.hidden) {
+      updateLiveTrackingIndicator();
+      return;
+    }
+
+    captureAndTrackActiveWindow();
+  }, PRODUCTIVITY_POLL_MS);
 }
 
-async function trackActiveWindow() {
+async function captureAndTrackActiveWindow({ manual = false, notify = false } = {}) {
   try {
     const data = await API.getActiveWindow();
-    if (data && !data.error && data.app_name) {
-      await API.logProductivity({
-        app_name: data.app_name,
-        window_title: data.window_title || '',
-        url: data.url || '',
-        category: data.category,
-        duration_seconds: 30
-      });
-      lastTrackedApp = data.app_name;
-
-      // Update live indicator if on productivity page
-      const liveEl = document.getElementById('live-tracking-app');
-      if (liveEl) {
-        const catColor = data.category === 'productive' ? 'var(--success)' : data.category === 'distraction' ? 'var(--danger)' : 'var(--text-muted)';
-        liveEl.innerHTML = `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${catColor};margin-right:6px"></span> ${data.app_name} <span style="color:var(--text-muted);font-size:11px">(${data.category})</span>`;
-      }
+    if (data?.error || !data?.app_name) {
+      trackingLastError = data?.error || 'Active window not available';
+      updateLiveTrackingIndicator();
+      if (notify) showToast(trackingLastError, 'warning');
+      return null;
     }
-  } catch (e) { /* silent - server might be unreachable */ }
+
+    trackingActive = true;
+    trackingLastError = '';
+
+    const now = Date.now();
+    const flushedSample = await flushPendingProductivitySample({ now });
+
+    productivityLastSample = {
+      app_name: data.app_name,
+      window_title: data.window_title || '',
+      url: data.url || '',
+      category: data.category || 'neutral',
+      tracked_at: data.tracked_at || new Date(now).toISOString()
+    };
+    productivityLastSampledAt = now;
+    lastTrackedApp = getTrackedActivityLabel();
+
+    if (flushedSample) {
+      productivityLastLoggedAt = now;
+      productivitySamplesToday += 1;
+    }
+
+    updateLiveTrackingIndicator();
+
+    if (notify) {
+      const host = getHostnameFromUrl(productivityLastSample.url);
+      const detectedLabel = host
+        ? `${productivityLastSample.app_name} — ${host}`
+        : productivityLastSample.app_name;
+      const savedText = flushedSample
+        ? `Saved ${flushedSample.duration_seconds}s for ${flushedSample.app_name}. `
+        : '';
+      showToast(`${savedText}Detected: ${detectedLabel} (${productivityLastSample.category})`, 'success');
+    }
+
+    if (currentPage === 'productivity' && flushedSample) {
+      loadProductivity();
+    }
+
+    return productivityLastSample;
+  } catch (e) {
+    trackingLastError = 'Tracker could not reach the local server';
+    updateLiveTrackingIndicator();
+    if (notify) showToast('Tracking not available', 'warning');
+    return null;
+  }
+}
+
+async function flushPendingProductivitySample({ now = Date.now(), keepSample = false } = {}) {
+  if (!productivityLastSample || !productivityLastSampledAt) return null;
+
+  const elapsedSeconds = Math.round((now - productivityLastSampledAt) / 1000);
+  if (elapsedSeconds < PRODUCTIVITY_MIN_LOG_SECONDS) return null;
+
+  const durationSeconds = Math.min(elapsedSeconds, PRODUCTIVITY_MAX_LOG_SECONDS);
+  const payload = {
+    app_name: productivityLastSample.app_name,
+    window_title: productivityLastSample.window_title || '',
+    url: productivityLastSample.url || '',
+    category: productivityLastSample.category || 'neutral',
+    duration_seconds: durationSeconds
+  };
+
+  await API.logProductivity(payload);
+
+  if (!keepSample) {
+    productivityLastSample = null;
+    productivityLastSampledAt = 0;
+  }
+
+  return payload;
+}
+
+async function pauseProductivityTracking() {
+  if (!trackingActive) return;
+
+  try {
+    const flushedSample = await flushPendingProductivitySample({ now: Date.now() });
+    if (flushedSample) {
+      productivityLastLoggedAt = Date.now();
+      productivitySamplesToday += 1;
+    }
+  } catch (err) {
+    // Ignore pause flush failures and keep the tracker usable.
+  } finally {
+    productivityLastSample = null;
+    productivityLastSampledAt = 0;
+    updateLiveTrackingIndicator();
+  }
+}
+
+function flushPendingProductivitySampleWithBeacon() {
+  if (!productivityLastSample || !productivityLastSampledAt) return;
+
+  const elapsedSeconds = Math.round((Date.now() - productivityLastSampledAt) / 1000);
+  if (elapsedSeconds < PRODUCTIVITY_MIN_LOG_SECONDS) return;
+
+  API.logProductivityBeacon({
+    app_name: productivityLastSample.app_name,
+    window_title: productivityLastSample.window_title || '',
+    url: productivityLastSample.url || '',
+    category: productivityLastSample.category || 'neutral',
+    duration_seconds: Math.min(elapsedSeconds, PRODUCTIVITY_MAX_LOG_SECONDS)
+  });
+
+  productivityLastSample = null;
+  productivityLastSampledAt = 0;
 }
 
 // Close modal on overlay click
@@ -1078,3 +1807,13 @@ document.addEventListener('keydown', (e) => {
     openTaskModal();
   }
 });
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    pauseProductivityTracking();
+  } else if (trackingActive) {
+    captureAndTrackActiveWindow();
+  }
+});
+
+window.addEventListener('pagehide', flushPendingProductivitySampleWithBeacon);

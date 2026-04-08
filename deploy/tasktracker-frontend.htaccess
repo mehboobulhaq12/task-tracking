@@ -1,0 +1,14 @@
+DirectoryIndex index.html
+
+RewriteEngine On
+RewriteBase /tasktracker/
+
+RewriteRule ^api(?:/.*)?$ api-proxy.php [QSA,L,NC]
+RewriteRule ^sw\.js$ sw.js [L]
+RewriteRule ^manifest\.json$ manifest.json [L]
+
+RewriteCond %{REQUEST_FILENAME} -f [OR]
+RewriteCond %{REQUEST_FILENAME} -d
+RewriteRule ^ - [L]
+
+RewriteRule ^ index.html [L]

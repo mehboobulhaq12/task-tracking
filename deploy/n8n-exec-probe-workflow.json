@@ -1,0 +1,80 @@
+{
+  "name": "Effect3 TaskTracker Exec Probe",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "effect3-tasktracker-exec-probe",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -260,
+        0
+      ],
+      "id": "webhook",
+      "name": "Webhook",
+      "webhookId": "c0c8b443-8e09-4431-ab0a-9d6eb8877490"
+    },
+    {
+      "parameters": {
+        "command": "pwd && whoami && which node && node -v && which npm && npm -v"
+      },
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "exec",
+      "name": "Exec Probe"
+    },
+    {
+      "parameters": {
+        "respondWith": "allIncomingItems",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        260,
+        0
+      ],
+      "id": "respond",
+      "name": "Respond"
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Exec Probe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec Probe": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Karachi",
+    "callerPolicy": "workflowsFromSameOwner"
+  }
+}

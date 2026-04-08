@@ -4,6 +4,7 @@ const db = require('../db/database');
 const { exec } = require('child_process');
 const util = require('util');
 const execAsync = util.promisify(exec);
+const { queueUserSheetsSync } = require('../services/googleSheetsSync');
 
 // Get all reminders
 router.get('/', (req, res) => {
@@ -11,8 +12,9 @@ router.get('/', (req, res) => {
     SELECT r.*, t.title as task_title 
     FROM reminders r 
     LEFT JOIN tasks t ON r.task_id = t.id 
+    WHERE r.user_id = ?
     ORDER BY r.reminder_time ASC
-  `).all();
+  `).all(req.user.id);
   res.json(reminders);
 });
 
@@ -21,16 +23,22 @@ router.post('/', (req, res) => {
   const { task_id, reminder_time, message, type } = req.body;
   if (!reminder_time) return res.status(400).json({ error: 'Reminder time is required' });
 
+  if (task_id) {
+    const task = db.prepare('SELECT id FROM tasks WHERE id = ? AND user_id = ?').get(task_id, req.user.id);
+    if (!task) return res.status(404).json({ error: 'Task not found' });
+  }
+
   const result = db.prepare(`
-    INSERT INTO reminders (task_id, reminder_time, message, type) VALUES (?, ?, ?, ?)
-  `).run(task_id || null, reminder_time, message || '', type || 'push');
+    INSERT INTO reminders (user_id, task_id, reminder_time, message, type) VALUES (?, ?, ?, ?, ?)
+  `).run(req.user.id, task_id || null, reminder_time, message || '', type || 'push');
 
   // If Apple Reminders, create it
   if (type === 'apple' || type === 'all') {
     createAppleReminder(message || 'Task reminder', reminder_time);
   }
 
-  res.status(201).json(db.prepare('SELECT * FROM reminders WHERE id = ?').get(result.lastInsertRowid));
+  queueUserSheetsSync(req.user.id);
+  res.status(201).json(db.prepare('SELECT * FROM reminders WHERE id = ? AND user_id = ?').get(result.lastInsertRowid, req.user.id));
 });
 
 // Create Apple Reminder via AppleScript (macOS only)
@@ -77,7 +85,7 @@ router.post('/sync-apple', async (req, res) => {
       make new list with properties {name:"Effect3 Tasks"}
     end try'`);
 
-    const pendingTasks = db.prepare("SELECT * FROM tasks WHERE status != 'completed' AND due_date IS NOT NULL").all();
+    const pendingTasks = db.prepare("SELECT * FROM tasks WHERE user_id = ? AND status != 'completed' AND due_date IS NOT NULL").all(req.user.id);
     let synced = 0;
 
     for (const task of pendingTasks) {
@@ -92,7 +100,13 @@ router.post('/sync-apple', async (req, res) => {
       }
     }
 
-    db.prepare('UPDATE settings SET apple_reminders_connected = 1 WHERE id = 1').run();
+    db.prepare(`
+      UPDATE user_settings
+      SET apple_reminders_connected = 1,
+          updated_at = datetime('now', 'localtime')
+      WHERE user_id = ?
+    `).run(req.user.id);
+    queueUserSheetsSync(req.user.id);
     res.json({ success: true, synced });
   } catch (err) {
     res.json({ success: false, error: err.message });
@@ -106,14 +120,15 @@ router.get('/check', (req, res) => {
     SELECT r.*, t.title as task_title
     FROM reminders r
     LEFT JOIN tasks t ON r.task_id = t.id
-    WHERE r.sent = 0 AND r.reminder_time <= ?
+    WHERE r.user_id = ? AND r.sent = 0 AND r.reminder_time <= ?
     ORDER BY r.reminder_time ASC
-  `).all(now);
+  `).all(req.user.id, now);
 
   // Mark as sent
   if (pending.length > 0) {
     const markSent = db.prepare('UPDATE reminders SET sent = 1 WHERE id = ?');
     for (const r of pending) markSent.run(r.id);
+    queueUserSheetsSync(req.user.id);
   }
 
   res.json(pending);
@@ -121,8 +136,9 @@ router.get('/check', (req, res) => {
 
 // Delete reminder
 router.delete('/:id', (req, res) => {
-  const result = db.prepare('DELETE FROM reminders WHERE id = ?').run(req.params.id);
+  const result = db.prepare('DELETE FROM reminders WHERE id = ? AND user_id = ?').run(req.params.id, req.user.id);
   if (result.changes === 0) return res.status(404).json({ error: 'Reminder not found' });
+  queueUserSheetsSync(req.user.id);
   res.json({ success: true });
 });
 

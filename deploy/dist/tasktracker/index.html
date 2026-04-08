@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Effect3">
+  <meta name="description" content="Effect3 AI Task Tracker - Close 5 clients in 10 days">
+  <meta name="effect3-api-origin" content="">
+  <meta name="effect3-base-path" content="/tasktracker">
+  <title>Effect3 Task Tracker</title>
+  <base href="/tasktracker/">
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div id="auth-screen" class="auth-screen active"></div>
+
+  <div class="app-container" style="display:none">
+    <!-- Mobile Toggle -->
+    <button class="mobile-toggle" aria-label="Menu">☰</button>
+
+    <!-- Sidebar -->
+    <nav class="sidebar">
+      <div class="sidebar-logo">
+        <a href="https://theeffect3.com" target="_blank" rel="noopener noreferrer" class="sidebar-logo-link" aria-label="Visit the Effect3 website">
+          <img src="images/effect3-logo.png" alt="Effect3" class="sidebar-logo-image">
+        </a>
+        <span>Task Tracker</span>
+      </div>
+      <div class="sidebar-nav">
+        <button class="nav-item active" data-page="dashboard">
+          <span class="icon">📊</span> Dashboard
+        </button>
+        <button class="nav-item" data-page="tasks">
+          <span class="icon">📋</span> All Tasks
+        </button>
+        <button class="nav-item" data-page="clients">
+          <span class="icon">🤝</span> Clients
+        </button>
+        <button class="nav-item" data-page="productivity">
+          <span class="icon">⚡</span> Productivity
+        </button>
+        <button class="nav-item" data-page="settings">
+          <span class="icon">⚙️</span> Settings
+        </button>
+      </div>
+      <div class="sidebar-footer">
+        <div class="countdown-mini">
+          <div class="days-left" id="sidebar-days-left">--</div>
+          <div class="days-label">Days Left</div>
+        </div>
+        <div id="sidebar-account"></div>
+      </div>
+    </nav>
+
+    <!-- Main Content -->
+    <main class="main-content">
+      <!-- Dashboard -->
+      <section id="page-dashboard" class="page-section active">
+        <div class="page-header">
+          <h2>Loading...</h2>
+        </div>
+      </section>
+
+      <!-- Tasks -->
+      <section id="page-tasks" class="page-section">
+        <div class="page-header">
+          <h2>Loading tasks...</h2>
+        </div>
+      </section>
+
+      <!-- Clients -->
+      <section id="page-clients" class="page-section">
+        <div class="page-header">
+          <h2>Loading clients...</h2>
+        </div>
+      </section>
+
+      <!-- Productivity -->
+      <section id="page-productivity" class="page-section">
+        <div class="page-header">
+          <h2>Loading productivity...</h2>
+        </div>
+      </section>
+
+      <!-- Settings -->
+      <section id="page-settings" class="page-section">
+        <div class="page-header">
+          <h2>Loading settings...</h2>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Modal Overlay -->
+  <div class="modal-overlay" id="modal-overlay">
+    <div class="modal" id="modal-content"></div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toast-container"></div>
+
+  <script src="js/api.js"></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

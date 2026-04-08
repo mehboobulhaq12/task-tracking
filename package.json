@@ -4,6 +4,7 @@
   "description": "Effect3 AI - Personal Task Tracker PWA for closing 5 clients in 10 days",
   "main": "server.js",
   "scripts": {
+    "build:static": "node deploy/build-static.js",
     "start": "node server.js",
     "dev": "node --watch server.js"
   },

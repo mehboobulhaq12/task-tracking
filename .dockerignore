@@ -1,0 +1,12 @@
+node_modules
+npm-debug.log
+logs
+deploy/dist
+.git
+.DS_Store
+task_tracker.db
+db/*.db-shm
+db/*.db-wal
+credentials.json
+token.json
+google-sheets-service-account.json

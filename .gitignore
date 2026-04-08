@@ -1,0 +1,16 @@
+node_modules/
+logs/
+.DS_Store
+
+credentials.json
+token.json
+google-sheets-service-account.json
+
+task_tracker.db
+db/tracker.db
+db/tracker.db-shm
+db/tracker.db-wal
+
+.env
+.env.*
+!.env.example

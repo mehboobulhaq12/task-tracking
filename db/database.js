@@ -1,13 +1,61 @@
 const Database = require('better-sqlite3');
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
-const db = new Database(path.join(__dirname, 'tracker.db'));
+const bundledDbPath = path.join(__dirname, 'tracker.db');
+const runtimeDbDir = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : process.env.VERCEL
+    ? path.join(os.tmpdir(), 'effect3-task-tracker')
+    : __dirname;
+
+fs.mkdirSync(runtimeDbDir, { recursive: true });
+
+const runtimeDbPath = path.join(runtimeDbDir, 'tracker.db');
+
+// Vercel functions have a read-only deployment filesystem, so seed a writable
+// runtime copy from the bundled database on first boot.
+if (runtimeDbPath !== bundledDbPath && !fs.existsSync(runtimeDbPath) && fs.existsSync(bundledDbPath)) {
+  for (const suffix of ['', '-wal', '-shm']) {
+    const sourcePath = `${bundledDbPath}${suffix}`;
+    const targetPath = `${runtimeDbPath}${suffix}`;
+
+    if (fs.existsSync(sourcePath)) {
+      fs.copyFileSync(sourcePath, targetPath);
+    }
+  }
+}
+
+const db = new Database(runtimeDbPath);
 
 // Enable WAL mode for better performance
 db.pragma('journal_mode = WAL');
 
 // Create tables
 db.exec(`
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT,
+    google_id TEXT UNIQUE,
+    avatar_url TEXT,
+    role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('owner', 'member')),
+    created_at TEXT DEFAULT (datetime('now', 'localtime')),
+    last_login_at TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS auth_sessions (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    created_at TEXT DEFAULT (datetime('now', 'localtime')),
+    expires_at TEXT NOT NULL,
+    user_agent TEXT,
+    ip_address TEXT,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
   CREATE TABLE IF NOT EXISTS settings (
     id INTEGER PRIMARY KEY,
     campaign_name TEXT NOT NULL DEFAULT 'Effect3 AI Launch',
@@ -83,6 +131,94 @@ db.exec(`
     created_at TEXT DEFAULT (datetime('now', 'localtime')),
     FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
   );
+
+  CREATE TABLE IF NOT EXISTS user_settings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL UNIQUE,
+    campaign_name TEXT NOT NULL DEFAULT 'Effect3 AI Launch',
+    target_clients INTEGER NOT NULL DEFAULT 5,
+    campaign_days INTEGER NOT NULL DEFAULT 10,
+    start_date TEXT NOT NULL,
+    google_calendar_connected INTEGER DEFAULT 0,
+    apple_reminders_connected INTEGER DEFAULT 0,
+    notion_token TEXT,
+    notion_database_id TEXT,
+    notion_data_source_id TEXT,
+    notion_connected INTEGER DEFAULT 0,
+    notion_last_synced_at TEXT,
+    notion_oauth_client_id TEXT,
+    notion_oauth_client_secret TEXT,
+    notion_refresh_token TEXT,
+    notion_workspace_id TEXT,
+    notion_workspace_name TEXT,
+    notion_workspace_icon TEXT,
+    notion_bot_id TEXT,
+    notion_oauth_state TEXT,
+    notion_oauth_state_expires_at TEXT,
+    google_calendar_tokens TEXT,
+    created_at TEXT DEFAULT (datetime('now', 'localtime')),
+    updated_at TEXT DEFAULT (datetime('now', 'localtime')),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS user_daily_summaries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    date TEXT NOT NULL,
+    tasks_completed INTEGER DEFAULT 0,
+    tasks_total INTEGER DEFAULT 0,
+    productive_minutes INTEGER DEFAULT 0,
+    distraction_minutes INTEGER DEFAULT 0,
+    clients_contacted INTEGER DEFAULT 0,
+    notes TEXT,
+    mood INTEGER DEFAULT 5 CHECK(mood BETWEEN 1 AND 10),
+    created_at TEXT DEFAULT (datetime('now', 'localtime')),
+    updated_at TEXT DEFAULT (datetime('now', 'localtime')),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    UNIQUE(user_id, date)
+  );
+`);
+
+function ensureColumn(tableName, columnName, definition) {
+  const columns = db.prepare(`PRAGMA table_info(${tableName})`).all();
+  if (!columns.some((column) => column.name === columnName)) {
+    db.prepare(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definition}`).run();
+  }
+}
+
+ensureColumn('settings', 'notion_token', 'TEXT');
+ensureColumn('settings', 'notion_database_id', 'TEXT');
+ensureColumn('settings', 'notion_data_source_id', 'TEXT');
+ensureColumn('settings', 'notion_connected', 'INTEGER DEFAULT 0');
+ensureColumn('settings', 'notion_last_synced_at', 'TEXT');
+ensureColumn('settings', 'notion_oauth_client_id', 'TEXT');
+ensureColumn('settings', 'notion_oauth_client_secret', 'TEXT');
+ensureColumn('settings', 'notion_refresh_token', 'TEXT');
+ensureColumn('settings', 'notion_workspace_id', 'TEXT');
+ensureColumn('settings', 'notion_workspace_name', 'TEXT');
+ensureColumn('settings', 'notion_workspace_icon', 'TEXT');
+ensureColumn('settings', 'notion_bot_id', 'TEXT');
+ensureColumn('settings', 'notion_oauth_state', 'TEXT');
+ensureColumn('settings', 'notion_oauth_state_expires_at', 'TEXT');
+ensureColumn('tasks', 'notion_page_id', 'TEXT');
+ensureColumn('tasks', 'user_id', 'INTEGER');
+ensureColumn('goals', 'user_id', 'INTEGER');
+ensureColumn('reminders', 'user_id', 'INTEGER');
+ensureColumn('productivity_logs', 'user_id', 'INTEGER');
+ensureColumn('users', 'avatar_url', 'TEXT');
+ensureColumn('users', 'google_id', 'TEXT');
+ensureColumn('users', 'role', "TEXT NOT NULL DEFAULT 'member'");
+ensureColumn('users', 'last_login_at', 'TEXT');
+ensureColumn('user_settings', 'google_calendar_tokens', 'TEXT');
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_tasks_user_id ON tasks(user_id);
+  CREATE INDEX IF NOT EXISTS idx_goals_user_id ON goals(user_id);
+  CREATE INDEX IF NOT EXISTS idx_reminders_user_id ON reminders(user_id);
+  CREATE INDEX IF NOT EXISTS idx_productivity_logs_user_id ON productivity_logs(user_id);
+  CREATE INDEX IF NOT EXISTS idx_auth_sessions_user_id ON auth_sessions(user_id);
+  CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires_at ON auth_sessions(expires_at);
+  CREATE INDEX IF NOT EXISTS idx_user_daily_summaries_user_date ON user_daily_summaries(user_id, date);
 `);
 
 // Seed default settings if empty

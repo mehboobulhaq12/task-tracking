@@ -1,0 +1,36 @@
+services:
+  - type: web
+    name: effect3-tasktracker-api
+    runtime: node
+    plan: starter
+    region: singapore
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /tasktracker/api/health
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: PORT
+        value: 10000
+      - key: APP_BASE_PATH
+        value: /tasktracker
+      - key: DATA_DIR
+        value: /var/data
+      - key: APP_ALLOWED_ORIGINS
+        value: https://theeffect3.com,https://www.theeffect3.com
+      - key: COOKIE_SAME_SITE
+        value: Lax
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: GOOGLE_SHEETS_SPREADSHEET_ID
+        value: 16FSsGORxcgv0SIpfhv5SzYRiqfUNpekdGzOICLHpDB0
+      - key: GOOGLE_AUTH_CLIENT_ID
+        sync: false
+      - key: GOOGLE_AUTH_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON
+        sync: false
+    disk:
+      name: tasktracker-data
+      mountPath: /var/data
+      sizeGB: 1

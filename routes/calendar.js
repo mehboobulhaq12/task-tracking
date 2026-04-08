@@ -4,18 +4,38 @@ const db = require('../db/database');
 const { google } = require('googleapis');
 const fs = require('fs');
 const path = require('path');
+const { getAbsoluteUrl, withBasePath } = require('../services/appConfig');
 
 const CREDENTIALS_PATH = path.join(__dirname, '..', 'credentials.json');
 const TOKEN_PATH = path.join(__dirname, '..', 'token.json');
 
 const SCOPES = ['https://www.googleapis.com/auth/calendar'];
 
-function getOAuth2Client() {
+function readCredentials() {
   if (!fs.existsSync(CREDENTIALS_PATH)) return null;
-  const credentials = JSON.parse(fs.readFileSync(CREDENTIALS_PATH, 'utf8'));
-  const { client_secret, client_id, redirect_uris } = credentials.installed || credentials.web || {};
+  return JSON.parse(fs.readFileSync(CREDENTIALS_PATH, 'utf8'));
+}
+
+function getExpectedRedirectUri(req, credentials = readCredentials()) {
+  const callbackUrl = req ? getAbsoluteUrl(req, '/api/calendar/callback') : null;
+  const config = credentials ? (credentials.web || credentials.installed || {}) : {};
+  const redirectUris = config.redirect_uris || [];
+
+  if (callbackUrl && redirectUris.includes(callbackUrl)) return callbackUrl;
+
+  const appCallback = redirectUris.find((uri) => /\/api\/calendar\/callback$/i.test(uri));
+  if (appCallback) return appCallback;
+
+  if (callbackUrl) return callbackUrl;
+  return redirectUris[0] || 'http://localhost:3000/api/calendar/callback';
+}
+
+function getOAuth2Client(req) {
+  const credentials = readCredentials();
+  if (!credentials) return null;
+  const { client_secret, client_id } = credentials.installed || credentials.web || {};
   if (!client_id) return null;
-  return new google.auth.OAuth2(client_id, client_secret, redirect_uris?.[0] || 'http://localhost:3000/api/calendar/callback');
+  return new google.auth.OAuth2(client_id, client_secret, getExpectedRedirectUri(req, credentials));
 }
 
 function getAuthorizedClient() {
@@ -32,13 +52,16 @@ router.get('/status', (req, res) => {
   const client = getAuthorizedClient();
   res.json({
     connected: !!client,
-    hasCredentials: fs.existsSync(CREDENTIALS_PATH)
+    hasCredentials: fs.existsSync(CREDENTIALS_PATH),
+    expectedRedirectUri: getExpectedRedirectUri(req)
   });
 });
 
 // Start OAuth flow
 router.get('/auth', (req, res) => {
-  const oAuth2Client = getOAuth2Client();
+  const credentials = readCredentials();
+  const expectedRedirectUri = getExpectedRedirectUri(req, credentials);
+  const oAuth2Client = getOAuth2Client(req);
   if (!oAuth2Client) {
     return res.status(400).json({
       error: 'No credentials.json found. Download from Google Cloud Console and place in project root.',
@@ -46,31 +69,62 @@ router.get('/auth', (req, res) => {
         '1. Go to https://console.cloud.google.com/',
         '2. Create a project or select existing',
         '3. Enable Google Calendar API',
-        '4. Create OAuth 2.0 credentials (Desktop app)',
-        '5. Download credentials.json to the project root',
-        '6. Try connecting again'
-      ]
+        '4. Create OAuth 2.0 credentials (Web application)',
+        `5. Add this redirect URI: ${expectedRedirectUri}`,
+        '6. Download the OAuth client JSON as credentials.json',
+        '7. Place credentials.json in the project root',
+        '8. Try connecting again'
+      ],
+      expectedRedirectUri
     });
   }
 
-  const authUrl = oAuth2Client.generateAuthUrl({ access_type: 'offline', scope: SCOPES });
-  res.json({ authUrl });
+  const savedRedirectUris = (credentials?.web || credentials?.installed || {}).redirect_uris || [];
+  if (!savedRedirectUris.includes(expectedRedirectUri)) {
+    return res.status(400).json({
+      error: 'Your Google OAuth client is missing the callback URL used by this app.',
+      instructions: [
+        '1. Open Google Cloud Console',
+        '2. Edit your OAuth 2.0 Client ID',
+        `3. Add this Authorized redirect URI: ${expectedRedirectUri}`,
+        '4. Download the updated credentials.json',
+        '5. Replace the project root credentials.json file',
+        '6. Try connecting again'
+      ],
+      expectedRedirectUri
+    });
+  }
+
+  const authUrl = oAuth2Client.generateAuthUrl({
+    access_type: 'offline',
+    prompt: 'consent',
+    include_granted_scopes: true,
+    scope: SCOPES
+  });
+  res.json({ authUrl, expectedRedirectUri });
 });
 
 // OAuth callback
 router.get('/callback', async (req, res) => {
-  const { code } = req.query;
+  const { code, error } = req.query;
+  if (error) {
+    return res.status(400).json({ error: `Google authorization failed: ${error}` });
+  }
   if (!code) return res.status(400).send('No auth code provided');
 
-  const oAuth2Client = getOAuth2Client();
+  const oAuth2Client = getOAuth2Client(req);
   try {
     const { tokens } = await oAuth2Client.getToken(code);
     oAuth2Client.setCredentials(tokens);
     fs.writeFileSync(TOKEN_PATH, JSON.stringify(tokens));
     db.prepare('UPDATE settings SET google_calendar_connected = 1 WHERE id = 1').run();
-    res.redirect('/?google=connected');
+    res.redirect(withBasePath('/?google=connected'));
   } catch (err) {
-    res.status(500).json({ error: 'Failed to get token', details: err.message });
+    res.status(500).json({
+      error: 'Failed to get token',
+      details: err.message,
+      expectedRedirectUri: getExpectedRedirectUri(req)
+    });
   }
 });
 

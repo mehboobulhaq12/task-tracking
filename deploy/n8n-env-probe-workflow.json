@@ -1,0 +1,81 @@
+{
+  "name": "Effect3 TaskTracker Env Probe",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "effect3-tasktracker-env-probe",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -260,
+        0
+      ],
+      "id": "3c90a1ea-f4fe-4dbe-a9ae-564af0c37650",
+      "name": "Webhook",
+      "webhookId": "a56c6692-060f-4f8f-b4f2-02b7fa1e4451"
+    },
+    {
+      "parameters": {
+        "jsCode": "const result = {\n  node: process.version,\n  platform: process.platform,\n  cwd: process.cwd(),\n  hasFs: false,\n  rootEntries: [],\n  packageJsonExists: false,\n  childProcessAllowed: false,\n  whichNode: '',\n  whichNpm: '',\n  childProcessError: ''\n};\n\ntry {\n  const fs = require('fs');\n  result.hasFs = true;\n  result.rootEntries = fs.readdirSync('/').slice(0, 30);\n  result.packageJsonExists = fs.existsSync('/package.json');\n} catch (error) {\n  result.fsError = String(error && error.message ? error.message : error);\n}\n\ntry {\n  const childProcess = require('child_process');\n  result.childProcessAllowed = true;\n  result.whichNode = String(childProcess.execSync('which node || true')).trim();\n  result.whichNpm = String(childProcess.execSync('which npm || true')).trim();\n} catch (error) {\n  result.childProcessError = String(error && error.message ? error.message : error);\n}\n\nreturn [{ json: result }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "958bc014-7015-4cd3-a8a4-54b79aef6152",
+      "name": "Probe"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        260,
+        0
+      ],
+      "id": "a0bb62cf-41d1-4744-ab9d-84a4b38ca552",
+      "name": "Respond"
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Probe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Probe": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Karachi",
+    "callerPolicy": "workflowsFromSameOwner"
+  }
+}

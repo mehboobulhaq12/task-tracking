@@ -8,20 +8,27 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Effect3">
   <meta name="description" content="Effect3 AI Task Tracker - Close 5 clients in 10 days">
+  <meta name="effect3-api-origin" content="__API_ORIGIN__">
+  <meta name="effect3-base-path" content="__APP_BASE_PATH__">
   <title>Effect3 Task Tracker</title>
-  <link rel="manifest" href="/manifest.json">
-  <link rel="apple-touch-icon" href="/icons/icon-192.png">
-  <link rel="stylesheet" href="/css/style.css">
+  <base href="__BASE_HREF__">
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
-  <div class="app-container">
+  <div id="auth-screen" class="auth-screen active"></div>
+
+  <div class="app-container" style="display:none">
     <!-- Mobile Toggle -->
     <button class="mobile-toggle" aria-label="Menu">☰</button>
 
     <!-- Sidebar -->
     <nav class="sidebar">
       <div class="sidebar-logo">
-        <h1>Effect3</h1>
+        <a href="https://theeffect3.com" target="_blank" rel="noopener noreferrer" class="sidebar-logo-link" aria-label="Visit the Effect3 website">
+          <img src="images/effect3-logo.png" alt="Effect3" class="sidebar-logo-image">
+        </a>
         <span>Task Tracker</span>
       </div>
       <div class="sidebar-nav">
@@ -46,6 +53,7 @@
           <div class="days-left" id="sidebar-days-left">--</div>
           <div class="days-label">Days Left</div>
         </div>
+        <div id="sidebar-account"></div>
       </div>
     </nav>
 
@@ -96,7 +104,8 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script src="/js/api.js"></script>
-  <script src="/js/app.js"></script>
+  <script src="js/api.js"></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <script src="js/app.js"></script>
 </body>
 </html>

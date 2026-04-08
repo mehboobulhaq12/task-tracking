@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="80" fill="#0a0a0a"/>
+  <text x="256" y="200" text-anchor="middle" font-family="Arial Black, sans-serif" font-weight="900" font-size="120" fill="#ff6b00">E3</text>
+  <text x="256" y="300" text-anchor="middle" font-family="Arial, sans-serif" font-weight="700" font-size="48" fill="#ffffff">TRACKER</text>
+  <rect x="120" y="340" width="272" height="8" rx="4" fill="#222"/>
+  <rect x="120" y="340" width="180" height="8" rx="4" fill="#ff6b00"/>
+  <text x="256" y="400" text-anchor="middle" font-family="Arial, sans-serif" font-weight="600" font-size="28" fill="#666">5 CLIENTS • 10 DAYS</text>
+</svg>

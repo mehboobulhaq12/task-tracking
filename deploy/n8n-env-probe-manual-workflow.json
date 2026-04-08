@@ -1,0 +1,47 @@
+{
+  "name": "Effect3 TaskTracker Manual Env Probe",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -220,
+        0
+      ],
+      "id": "manual-trigger",
+      "name": "Manual Trigger"
+    },
+    {
+      "parameters": {
+        "jsCode": "const result = {\n  node: process.version,\n  platform: process.platform,\n  cwd: process.cwd(),\n  hasFs: false,\n  fsError: '',\n  childProcessAllowed: false,\n  childProcessError: '',\n  whichNode: '',\n  whichNpm: ''\n};\n\ntry {\n  const fs = require('fs');\n  result.hasFs = true;\n  result.rootEntries = fs.readdirSync('/').slice(0, 30);\n  result.homeEntries = fs.readdirSync(process.env.HOME || '.').slice(0, 30);\n} catch (error) {\n  result.fsError = String(error && error.message ? error.message : error);\n}\n\ntry {\n  const childProcess = require('child_process');\n  result.childProcessAllowed = true;\n  result.whichNode = String(childProcess.execSync('which node || true')).trim();\n  result.whichNpm = String(childProcess.execSync('which npm || true')).trim();\n} catch (error) {\n  result.childProcessError = String(error && error.message ? error.message : error);\n}\n\nreturn [{ json: result }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        40,
+        0
+      ],
+      "id": "probe",
+      "name": "Probe"
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Probe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Karachi",
+    "callerPolicy": "workflowsFromSameOwner"
+  }
+}
