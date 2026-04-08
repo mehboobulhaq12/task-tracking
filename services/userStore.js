@@ -40,14 +40,15 @@ function ensureUserSettings(userId) {
   if (settings) return settings;
 
   const legacySettings = db.prepare('SELECT * FROM settings WHERE id = 1').get() || {};
+  const user = db.prepare('SELECT active_workspace_id FROM users WHERE id = ?').get(userId) || {};
   const startDate = legacySettings.start_date || new Date().toISOString().split('T')[0];
 
   db.prepare(`
     INSERT INTO user_settings (
       user_id, campaign_name, target_clients, campaign_days, start_date,
-      google_calendar_connected, apple_reminders_connected
+      google_calendar_connected, apple_reminders_connected, workspace_id
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     userId,
     legacySettings.campaign_name || 'Effect3 AI Launch',
@@ -55,7 +56,8 @@ function ensureUserSettings(userId) {
     legacySettings.campaign_days || 10,
     startDate,
     legacySettings.google_calendar_connected || 0,
-    legacySettings.apple_reminders_connected || 0
+    legacySettings.apple_reminders_connected || 0,
+    user.active_workspace_id || null
   );
 
   settings = db.prepare('SELECT * FROM user_settings WHERE user_id = ?').get(userId);
@@ -66,19 +68,28 @@ function claimLegacyDataForUser(userId) {
   if (countUsers() !== 1) return;
 
   ensureUserSettings(userId);
+  const user = db.prepare('SELECT active_workspace_id FROM users WHERE id = ?').get(userId) || {};
+  const workspaceId = user.active_workspace_id || null;
 
   db.prepare('UPDATE tasks SET user_id = ? WHERE user_id IS NULL').run(userId);
   db.prepare('UPDATE goals SET user_id = ? WHERE user_id IS NULL').run(userId);
   db.prepare('UPDATE reminders SET user_id = ? WHERE user_id IS NULL').run(userId);
   db.prepare('UPDATE productivity_logs SET user_id = ? WHERE user_id IS NULL').run(userId);
+  if (workspaceId) {
+    db.prepare('UPDATE tasks SET workspace_id = ? WHERE user_id = ? AND workspace_id IS NULL').run(workspaceId, userId);
+    db.prepare('UPDATE goals SET workspace_id = ? WHERE user_id = ? AND workspace_id IS NULL').run(workspaceId, userId);
+    db.prepare('UPDATE reminders SET workspace_id = ? WHERE user_id = ? AND workspace_id IS NULL').run(workspaceId, userId);
+    db.prepare('UPDATE productivity_logs SET workspace_id = ? WHERE user_id = ? AND workspace_id IS NULL').run(workspaceId, userId);
+    db.prepare('UPDATE user_settings SET workspace_id = ? WHERE user_id = ? AND workspace_id IS NULL').run(workspaceId, userId);
+  }
 
   const summaries = db.prepare('SELECT * FROM daily_summaries ORDER BY date ASC').all();
   const insertSummary = db.prepare(`
     INSERT OR IGNORE INTO user_daily_summaries (
       user_id, date, tasks_completed, tasks_total, productive_minutes,
-      distraction_minutes, clients_contacted, notes, mood, created_at, updated_at
+      distraction_minutes, clients_contacted, notes, mood, created_at, updated_at, workspace_id
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now', 'localtime')), datetime('now', 'localtime'))
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now', 'localtime')), datetime('now', 'localtime'), ?)
   `);
 
   for (const summary of summaries) {
@@ -92,7 +103,8 @@ function claimLegacyDataForUser(userId) {
       summary.clients_contacted || 0,
       summary.notes || '',
       summary.mood || 5,
-      summary.created_at || null
+      summary.created_at || null,
+      workspaceId
     );
   }
 }

@@ -23,6 +23,11 @@ const {
   sanitizeUser
 } = require('../services/userStore');
 const { queueUserSheetsSync } = require('../services/googleSheetsSync');
+const {
+  ensurePersonalWorkspace,
+  getActiveWorkspaceForUser,
+  listUserWorkspaces
+} = require('../services/workspaceStore');
 
 const router = express.Router();
 const CREDENTIALS_PATH = path.join(__dirname, '..', 'credentials.json');
@@ -83,17 +88,36 @@ function createUser({ name, email, passwordHash = null, googleId = null, avatarU
     claimLegacyDataForUser(user.id);
   }
 
+  const { workspace } = ensurePersonalWorkspace(user.id, name || email);
+  db.prepare('UPDATE users SET active_workspace_id = ?, onboarding_completed = 0 WHERE id = ?')
+    .run(workspace.id, user.id);
+
   queueUserSheetsSync(user.id);
-  return user;
+  return db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
 }
 
 router.use(attachUser);
 
 router.get('/session', (req, res) => {
+  const workspaceContext = req.user ? getActiveWorkspaceForUser(req.user.id) : { workspace: null, membership: null };
+
   res.json({
     ...serializeSessionPayload(req),
     googleClientId: getGoogleClientId(),
-    googleSigninReady: isGoogleSigninReadyForRequest(req)
+    googleSigninReady: isGoogleSigninReadyForRequest(req),
+    activeWorkspace: workspaceContext.workspace ? {
+      id: workspaceContext.workspace.id,
+      name: workspaceContext.workspace.name,
+      type: workspaceContext.workspace.type,
+      role: workspaceContext.membership?.role || null
+    } : null,
+    workspaces: req.user ? listUserWorkspaces(req.user.id).map((workspace) => ({
+      id: workspace.id,
+      name: workspace.name,
+      type: workspace.type,
+      role: workspace.membership_role
+    })) : [],
+    onboardingCompleted: Boolean(req.user?.onboarding_completed)
   });
 });
 
@@ -137,6 +161,7 @@ router.post('/login', (req, res) => {
 
   updateLastLogin(user.id);
   ensureUserSettings(user.id);
+  ensurePersonalWorkspace(user.id, user.name || user.email);
   createSession(user.id, req, res);
   queueUserSheetsSync(user.id);
   res.json({ user: sanitizeUser(user) });
@@ -195,6 +220,7 @@ router.post('/google', async (req, res) => {
     }
 
     updateLastLogin(user.id);
+    ensurePersonalWorkspace(user.id, user.name || user.email);
     createSession(user.id, req, res);
     res.json({ user: sanitizeUser(user) });
   } catch (error) {

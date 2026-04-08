@@ -4,6 +4,8 @@ const path = require('path');
 const fs = require('fs');
 const db = require('./db/database');
 const authRoutes = require('./routes/auth');
+const onboardingRoutes = require('./routes/onboarding');
+const workspaceRoutes = require('./routes/workspaces');
 const taskRoutes = require('./routes/tasks');
 const goalRoutes = require('./routes/goals');
 const reminderRoutes = require('./routes/reminders');
@@ -14,6 +16,7 @@ const { attachUser, requireAuth, requireOwner } = require('./services/auth');
 const { ensureUserSettings } = require('./services/userStore');
 const { queueUserSheetsSync } = require('./services/googleSheetsSync');
 const { ALLOWED_ORIGINS, BASE_PATH, PUBLIC_API_ORIGIN, withBasePath } = require('./services/appConfig');
+const { attachWorkspaceContext } = require('./services/workspaceStore');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -58,6 +61,7 @@ app.use(BASE_PATH || '/', express.static(publicDir, { index: false }));
 
 // API Routes
 app.use(withBasePath('/api'), attachUser);
+app.use(withBasePath('/api'), attachWorkspaceContext);
 app.get(withBasePath('/api/health'), (_req, res) => {
   res.json({
     status: 'ok',
@@ -67,6 +71,8 @@ app.get(withBasePath('/api/health'), (_req, res) => {
   });
 });
 app.use(withBasePath('/api/auth'), authRoutes);
+app.use(withBasePath('/api/onboarding'), requireAuth, onboardingRoutes);
+app.use(withBasePath('/api/workspaces'), requireAuth, workspaceRoutes);
 app.use(withBasePath('/api/tasks'), requireAuth, taskRoutes);
 app.use(withBasePath('/api/goals'), requireAuth, goalRoutes);
 app.use(withBasePath('/api/reminders'), requireAuth, reminderRoutes);

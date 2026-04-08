@@ -42,8 +42,83 @@ db.exec(`
     google_id TEXT UNIQUE,
     avatar_url TEXT,
     role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('owner', 'member')),
+    active_workspace_id INTEGER,
+    onboarding_completed INTEGER DEFAULT 0,
     created_at TEXT DEFAULT (datetime('now', 'localtime')),
     last_login_at TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS workspaces (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    slug TEXT NOT NULL UNIQUE,
+    type TEXT NOT NULL CHECK(type IN ('personal', 'team')),
+    owner_user_id INTEGER NOT NULL,
+    onboarding_status TEXT NOT NULL DEFAULT 'pending' CHECK(onboarding_status IN ('pending', 'completed')),
+    company_name TEXT,
+    employee_count_range TEXT,
+    created_at TEXT DEFAULT (datetime('now', 'localtime')),
+    updated_at TEXT DEFAULT (datetime('now', 'localtime')),
+    FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS workspace_memberships (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('owner', 'admin', 'manager', 'team_lead', 'senior_contributor', 'employee', 'client')),
+    title TEXT,
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'invited', 'disabled')),
+    created_at TEXT DEFAULT (datetime('now', 'localtime')),
+    updated_at TEXT DEFAULT (datetime('now', 'localtime')),
+    UNIQUE (workspace_id, user_id),
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS workspace_permissions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id INTEGER NOT NULL,
+    membership_id INTEGER NOT NULL,
+    permission_key TEXT NOT NULL,
+    granted_by_user_id INTEGER,
+    created_at TEXT DEFAULT (datetime('now', 'localtime')),
+    UNIQUE (workspace_id, membership_id, permission_key),
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
+    FOREIGN KEY (membership_id) REFERENCES workspace_memberships(id) ON DELETE CASCADE,
+    FOREIGN KEY (granted_by_user_id) REFERENCES users(id) ON DELETE SET NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS workspace_invites (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id INTEGER NOT NULL,
+    email TEXT,
+    invite_code TEXT NOT NULL UNIQUE,
+    invite_type TEXT NOT NULL CHECK(invite_type IN ('email', 'link', 'code')),
+    role TEXT NOT NULL CHECK(role IN ('owner', 'admin', 'manager', 'team_lead', 'senior_contributor', 'employee', 'client')),
+    title TEXT,
+    invited_by_user_id INTEGER NOT NULL,
+    accepted_user_id INTEGER,
+    expires_at TEXT,
+    created_at TEXT DEFAULT (datetime('now', 'localtime')),
+    accepted_at TEXT,
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
+    FOREIGN KEY (invited_by_user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (accepted_user_id) REFERENCES users(id) ON DELETE SET NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS contact_aliases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id INTEGER NOT NULL,
+    viewer_user_id INTEGER NOT NULL,
+    subject_user_id INTEGER NOT NULL,
+    alias TEXT NOT NULL,
+    created_at TEXT DEFAULT (datetime('now', 'localtime')),
+    updated_at TEXT DEFAULT (datetime('now', 'localtime')),
+    UNIQUE (workspace_id, viewer_user_id, subject_user_id),
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
+    FOREIGN KEY (viewer_user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (subject_user_id) REFERENCES users(id) ON DELETE CASCADE
   );
 
   CREATE TABLE IF NOT EXISTS auth_sessions (
@@ -81,6 +156,11 @@ db.exec(`
     reminder_set INTEGER DEFAULT 0,
     google_event_id TEXT,
     apple_reminder_id TEXT,
+    workspace_id INTEGER,
+    created_by_user_id INTEGER,
+    assigned_by_user_id INTEGER,
+    task_scope TEXT DEFAULT 'personal' CHECK(task_scope IN ('personal', 'workspace', 'project')),
+    deadline_locked INTEGER DEFAULT 0,
     created_at TEXT DEFAULT (datetime('now', 'localtime')),
     updated_at TEXT DEFAULT (datetime('now', 'localtime')),
     completed_at TEXT
@@ -94,6 +174,7 @@ db.exec(`
     status TEXT NOT NULL DEFAULT 'prospect' CHECK(status IN ('prospect', 'contacted', 'meeting', 'proposal', 'negotiation', 'closed', 'lost')),
     notes TEXT,
     value REAL DEFAULT 0,
+    workspace_id INTEGER,
     created_at TEXT DEFAULT (datetime('now', 'localtime')),
     updated_at TEXT DEFAULT (datetime('now', 'localtime')),
     closed_at TEXT
@@ -106,6 +187,7 @@ db.exec(`
     url TEXT,
     category TEXT CHECK(category IN ('productive', 'neutral', 'distraction')),
     duration_seconds INTEGER DEFAULT 0,
+    workspace_id INTEGER,
     logged_at TEXT DEFAULT (datetime('now', 'localtime'))
   );
 
@@ -128,6 +210,7 @@ db.exec(`
     message TEXT,
     sent INTEGER DEFAULT 0,
     type TEXT DEFAULT 'push' CHECK(type IN ('push', 'apple', 'google', 'all')),
+    workspace_id INTEGER,
     created_at TEXT DEFAULT (datetime('now', 'localtime')),
     FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
   );
@@ -174,6 +257,7 @@ db.exec(`
     mood INTEGER DEFAULT 5 CHECK(mood BETWEEN 1 AND 10),
     created_at TEXT DEFAULT (datetime('now', 'localtime')),
     updated_at TEXT DEFAULT (datetime('now', 'localtime')),
+    workspace_id INTEGER,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     UNIQUE(user_id, date)
   );
@@ -202,20 +286,43 @@ ensureColumn('settings', 'notion_oauth_state', 'TEXT');
 ensureColumn('settings', 'notion_oauth_state_expires_at', 'TEXT');
 ensureColumn('tasks', 'notion_page_id', 'TEXT');
 ensureColumn('tasks', 'user_id', 'INTEGER');
+ensureColumn('tasks', 'workspace_id', 'INTEGER');
+ensureColumn('tasks', 'created_by_user_id', 'INTEGER');
+ensureColumn('tasks', 'assigned_by_user_id', 'INTEGER');
+ensureColumn('tasks', 'task_scope', "TEXT DEFAULT 'personal'");
+ensureColumn('tasks', 'deadline_locked', 'INTEGER DEFAULT 0');
 ensureColumn('goals', 'user_id', 'INTEGER');
+ensureColumn('goals', 'workspace_id', 'INTEGER');
 ensureColumn('reminders', 'user_id', 'INTEGER');
+ensureColumn('reminders', 'workspace_id', 'INTEGER');
 ensureColumn('productivity_logs', 'user_id', 'INTEGER');
+ensureColumn('productivity_logs', 'workspace_id', 'INTEGER');
 ensureColumn('users', 'avatar_url', 'TEXT');
 ensureColumn('users', 'google_id', 'TEXT');
 ensureColumn('users', 'role', "TEXT NOT NULL DEFAULT 'member'");
 ensureColumn('users', 'last_login_at', 'TEXT');
+ensureColumn('users', 'active_workspace_id', 'INTEGER');
+ensureColumn('users', 'onboarding_completed', 'INTEGER DEFAULT 0');
 ensureColumn('user_settings', 'google_calendar_tokens', 'TEXT');
+ensureColumn('user_settings', 'workspace_id', 'INTEGER');
+ensureColumn('user_daily_summaries', 'workspace_id', 'INTEGER');
 
 db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_workspaces_owner_user_id ON workspaces(owner_user_id);
+  CREATE INDEX IF NOT EXISTS idx_workspace_memberships_workspace_id ON workspace_memberships(workspace_id);
+  CREATE INDEX IF NOT EXISTS idx_workspace_memberships_user_id ON workspace_memberships(user_id);
+  CREATE INDEX IF NOT EXISTS idx_workspace_permissions_membership_id ON workspace_permissions(membership_id);
+  CREATE INDEX IF NOT EXISTS idx_workspace_invites_workspace_id ON workspace_invites(workspace_id);
+  CREATE INDEX IF NOT EXISTS idx_workspace_invites_email ON workspace_invites(email);
+  CREATE INDEX IF NOT EXISTS idx_contact_aliases_viewer_user_id ON contact_aliases(viewer_user_id);
   CREATE INDEX IF NOT EXISTS idx_tasks_user_id ON tasks(user_id);
+  CREATE INDEX IF NOT EXISTS idx_tasks_workspace_id ON tasks(workspace_id);
   CREATE INDEX IF NOT EXISTS idx_goals_user_id ON goals(user_id);
+  CREATE INDEX IF NOT EXISTS idx_goals_workspace_id ON goals(workspace_id);
   CREATE INDEX IF NOT EXISTS idx_reminders_user_id ON reminders(user_id);
+  CREATE INDEX IF NOT EXISTS idx_reminders_workspace_id ON reminders(workspace_id);
   CREATE INDEX IF NOT EXISTS idx_productivity_logs_user_id ON productivity_logs(user_id);
+  CREATE INDEX IF NOT EXISTS idx_productivity_logs_workspace_id ON productivity_logs(workspace_id);
   CREATE INDEX IF NOT EXISTS idx_auth_sessions_user_id ON auth_sessions(user_id);
   CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires_at ON auth_sessions(expires_at);
   CREATE INDEX IF NOT EXISTS idx_user_daily_summaries_user_date ON user_daily_summaries(user_id, date);
