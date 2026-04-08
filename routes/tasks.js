@@ -3,11 +3,26 @@ const router = express.Router();
 const db = require('../db/database');
 const { queueUserSheetsSync } = require('../services/googleSheetsSync');
 
+function getWorkspaceFilter(req) {
+  if (!req.activeWorkspace?.id) {
+    return {
+      clause: 'user_id = ?',
+      params: [req.user.id]
+    };
+  }
+
+  return {
+    clause: 'user_id = ? AND (workspace_id = ? OR workspace_id IS NULL)',
+    params: [req.user.id, req.activeWorkspace.id]
+  };
+}
+
 // Get all tasks with optional filters
 router.get('/', (req, res) => {
   const { category, status, date, priority } = req.query;
-  let query = 'SELECT * FROM tasks WHERE user_id = ?';
-  const params = [req.user.id];
+  const workspaceFilter = getWorkspaceFilter(req);
+  let query = `SELECT * FROM tasks WHERE ${workspaceFilter.clause}`;
+  const params = [...workspaceFilter.params];
 
   if (category) { query += ' AND category = ?'; params.push(category); }
   if (status) { query += ' AND status = ?'; params.push(status); }
@@ -21,7 +36,12 @@ router.get('/', (req, res) => {
 
 // Get single task
 router.get('/:id', (req, res) => {
-  const task = db.prepare('SELECT * FROM tasks WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
+  const workspaceFilter = getWorkspaceFilter(req);
+  const task = db.prepare(`
+    SELECT * FROM tasks
+    WHERE id = ?
+      AND ${workspaceFilter.clause}
+  `).get(req.params.id, ...workspaceFilter.params);
   if (!task) return res.status(404).json({ error: 'Task not found' });
   res.json(task);
 });
@@ -34,18 +54,46 @@ router.post('/', (req, res) => {
   }
 
   const result = db.prepare(`
-    INSERT INTO tasks (user_id, title, description, category, priority, due_date, due_time, estimated_minutes, interest_level)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(req.user.id, title, description || '', category, priority || 2, due_date || null, due_time || null, estimated_minutes || 30, interest_level || 5);
+    INSERT INTO tasks (
+      user_id, workspace_id, created_by_user_id, assigned_by_user_id, task_scope, deadline_locked,
+      title, description, category, priority, due_date, due_time, estimated_minutes, interest_level
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    req.user.id,
+    req.activeWorkspace?.id || null,
+    req.user.id,
+    null,
+    'personal',
+    0,
+    title,
+    description || '',
+    category,
+    priority || 2,
+    due_date || null,
+    due_time || null,
+    estimated_minutes || 30,
+    interest_level || 5
+  );
 
-  const task = db.prepare('SELECT * FROM tasks WHERE id = ? AND user_id = ?').get(result.lastInsertRowid, req.user.id);
+  const workspaceFilter = getWorkspaceFilter(req);
+  const task = db.prepare(`
+    SELECT * FROM tasks
+    WHERE id = ?
+      AND ${workspaceFilter.clause}
+  `).get(result.lastInsertRowid, ...workspaceFilter.params);
   queueUserSheetsSync(req.user.id);
   res.status(201).json(task);
 });
 
 // Update task
 router.put('/:id', (req, res) => {
-  const existing = db.prepare('SELECT * FROM tasks WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
+  const workspaceFilter = getWorkspaceFilter(req);
+  const existing = db.prepare(`
+    SELECT * FROM tasks
+    WHERE id = ?
+      AND ${workspaceFilter.clause}
+  `).get(req.params.id, ...workspaceFilter.params);
   if (!existing) return res.status(404).json({ error: 'Task not found' });
 
   const { title, description, category, priority, status, due_date, due_time, estimated_minutes, actual_minutes, interest_level } = req.body;
@@ -62,7 +110,7 @@ router.put('/:id', (req, res) => {
       title = ?, description = ?, category = ?, priority = ?, status = ?,
       due_date = ?, due_time = ?, estimated_minutes = ?, actual_minutes = ?,
       interest_level = ?, completed_at = ?, updated_at = datetime('now', 'localtime')
-    WHERE id = ? AND user_id = ?
+    WHERE id = ? AND ${workspaceFilter.clause}
   `).run(
     title || existing.title,
     description !== undefined ? description : existing.description,
@@ -76,17 +124,26 @@ router.put('/:id', (req, res) => {
     interest_level !== undefined ? interest_level : existing.interest_level,
     completed_at,
     req.params.id,
-    req.user.id
+    ...workspaceFilter.params
   );
 
-  const task = db.prepare('SELECT * FROM tasks WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
+  const task = db.prepare(`
+    SELECT * FROM tasks
+    WHERE id = ?
+      AND ${workspaceFilter.clause}
+  `).get(req.params.id, ...workspaceFilter.params);
   queueUserSheetsSync(req.user.id);
   res.json(task);
 });
 
 // Delete task
 router.delete('/:id', (req, res) => {
-  const result = db.prepare('DELETE FROM tasks WHERE id = ? AND user_id = ?').run(req.params.id, req.user.id);
+  const workspaceFilter = getWorkspaceFilter(req);
+  const result = db.prepare(`
+    DELETE FROM tasks
+    WHERE id = ?
+      AND ${workspaceFilter.clause}
+  `).run(req.params.id, ...workspaceFilter.params);
   if (result.changes === 0) return res.status(404).json({ error: 'Task not found' });
   queueUserSheetsSync(req.user.id);
   res.json({ success: true });
@@ -95,10 +152,16 @@ router.delete('/:id', (req, res) => {
 // Bulk update status
 router.post('/bulk-status', (req, res) => {
   const { ids, status } = req.body;
-  const update = db.prepare('UPDATE tasks SET status = ?, updated_at = datetime(\'now\', \'localtime\') WHERE id = ? AND user_id = ?');
+  const workspaceFilter = getWorkspaceFilter(req);
+  const update = db.prepare(`
+    UPDATE tasks
+    SET status = ?, updated_at = datetime('now', 'localtime')
+    WHERE id = ?
+      AND ${workspaceFilter.clause}
+  `);
   const transaction = db.transaction((ids) => {
     for (const id of ids) {
-      update.run(status, id, req.user.id);
+      update.run(status, id, ...workspaceFilter.params);
     }
   });
   transaction(ids);

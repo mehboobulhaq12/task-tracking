@@ -48,6 +48,13 @@ const API = {
   login(data) { return this.request('/api/auth/login', { method: 'POST', body: JSON.stringify(data) }); },
   loginWithGoogle(data) { return this.request('/api/auth/google', { method: 'POST', body: JSON.stringify(data) }); },
   logout() { return this.request('/api/auth/logout', { method: 'POST' }); },
+  getOnboardingStatus() { return this.request('/api/onboarding/status'); },
+  completeOnboarding(data) { return this.request('/api/onboarding/complete', { method: 'POST', body: JSON.stringify(data) }); },
+  getWorkspaces() { return this.request('/api/workspaces'); },
+  switchWorkspace(workspaceId) { return this.request('/api/workspaces/switch', { method: 'POST', body: JSON.stringify({ workspaceId }) }); },
+  createTeamWorkspace(data) { return this.request('/api/workspaces/team', { method: 'POST', body: JSON.stringify(data) }); },
+  createWorkspaceInvite(data) { return this.request('/api/workspaces/invites', { method: 'POST', body: JSON.stringify(data) }); },
+  acceptWorkspaceInvite(inviteCode) { return this.request('/api/workspaces/invites/accept', { method: 'POST', body: JSON.stringify({ inviteCode }) }); },
   getSettings() { return this.request('/api/settings'); },
   updateSettings(data) { return this.request('/api/settings', { method: 'PUT', body: JSON.stringify(data) }); },
 

@@ -18,6 +18,7 @@
 </head>
 <body>
   <div id="auth-screen" class="auth-screen active"></div>
+  <div id="onboarding-screen" class="onboarding-screen"></div>
 
   <div class="app-container" style="display:none">
     <!-- Mobile Toggle -->
@@ -29,23 +30,30 @@
         <a href="https://theeffect3.com" target="_blank" rel="noopener noreferrer" class="sidebar-logo-link" aria-label="Visit the Effect3 website">
           <img src="images/effect3-logo.png" alt="Effect3" class="sidebar-logo-image">
         </a>
-        <span>Task Tracker</span>
+        <span>Workspace OS</span>
       </div>
+      <div class="sidebar-workspace-glance" id="sidebar-workspace-glance"></div>
       <div class="sidebar-nav">
-        <button class="nav-item active" data-page="dashboard">
-          <span class="icon">📊</span> Dashboard
+        <button class="nav-item active" data-page="home">
+          <span class="icon">◌</span> Home
         </button>
-        <button class="nav-item" data-page="tasks">
-          <span class="icon">📋</span> All Tasks
+        <button class="nav-item" data-page="my-tasks">
+          <span class="icon">◐</span> My Tasks
         </button>
-        <button class="nav-item" data-page="clients">
-          <span class="icon">🤝</span> Clients
+        <button class="nav-item" data-page="projects">
+          <span class="icon">◎</span> Projects
         </button>
-        <button class="nav-item" data-page="productivity">
-          <span class="icon">⚡</span> Productivity
+        <button class="nav-item" data-page="calendar">
+          <span class="icon">◍</span> Calendar
         </button>
-        <button class="nav-item" data-page="settings">
-          <span class="icon">⚙️</span> Settings
+        <button class="nav-item" data-page="inbox">
+          <span class="icon">◔</span> Inbox
+        </button>
+        <button class="nav-item" data-page="workspace">
+          <span class="icon">◉</span> Workspace
+        </button>
+        <button class="nav-item" data-page="meeting-notes">
+          <span class="icon">◈</span> Meeting Notes
         </button>
       </div>
       <div class="sidebar-footer">
@@ -59,38 +67,58 @@
 
     <!-- Main Content -->
     <main class="main-content">
-      <!-- Dashboard -->
-      <section id="page-dashboard" class="page-section active">
+      <section id="page-home" class="page-section active">
         <div class="page-header">
           <h2>Loading...</h2>
         </div>
       </section>
 
-      <!-- Tasks -->
-      <section id="page-tasks" class="page-section">
+      <section id="page-my-tasks" class="page-section">
         <div class="page-header">
           <h2>Loading tasks...</h2>
         </div>
       </section>
 
-      <!-- Clients -->
-      <section id="page-clients" class="page-section">
+      <section id="page-projects" class="page-section">
+        <div class="page-header">
+          <h2>Loading projects...</h2>
+        </div>
+      </section>
+
+      <section id="page-calendar" class="page-section">
+        <div class="page-header">
+          <h2>Loading calendar...</h2>
+        </div>
+      </section>
+
+      <section id="page-inbox" class="page-section">
+        <div class="page-header">
+          <h2>Loading inbox...</h2>
+        </div>
+      </section>
+
+      <section id="page-workspace" class="page-section">
+        <div class="page-header">
+          <h2>Loading workspace...</h2>
+        </div>
+      </section>
+
+      <section id="page-meeting-notes" class="page-section">
+        <div class="page-header">
+          <h2>Loading meeting notes...</h2>
+        </div>
+      </section>
+
+      <!-- Legacy migration surfaces kept available during shell transition -->
+      <section id="page-clients" class="page-section legacy-page">
         <div class="page-header">
           <h2>Loading clients...</h2>
         </div>
       </section>
 
-      <!-- Productivity -->
-      <section id="page-productivity" class="page-section">
+      <section id="page-productivity" class="page-section legacy-page">
         <div class="page-header">
           <h2>Loading productivity...</h2>
-        </div>
-      </section>
-
-      <!-- Settings -->
-      <section id="page-settings" class="page-section">
-        <div class="page-header">
-          <h2>Loading settings...</h2>
         </div>
       </section>
     </main>

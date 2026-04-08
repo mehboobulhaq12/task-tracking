@@ -2,7 +2,7 @@
 // Effect3 Task Tracker - Main App
 // ============================================
 
-let currentPage = 'dashboard';
+let currentPage = 'home';
 let dashboardData = null;
 let productivityInterval = null;
 let notionSourceOptions = [];
@@ -22,10 +22,20 @@ let trackingLastError = '';
 let productivityLastSample = null;
 let productivityLastSampledAt = 0;
 let productivityLastLoggedAt = 0;
+let currentSession = null;
 let currentUser = null;
+let currentWorkspace = null;
+let availableWorkspaces = [];
+let currentPermissions = {};
 let authBootstrapped = false;
 let googleAuthClientId = '';
 let googleAuthReady = false;
+let onboardingState = {
+  mode: 'personal',
+  companyName: '',
+  employeeCountRange: '6-20',
+  teamName: ''
+};
 const APP_BASE_PATH = document.querySelector('meta[name="effect3-base-path"]')?.content || '';
 
 function withBasePath(path = '/') {
@@ -54,11 +64,8 @@ async function initializeApplication() {
 
   try {
     const session = await API.getSession();
-    googleAuthClientId = session.googleClientId || '';
-    googleAuthReady = Boolean(session.googleSigninReady);
-
     if (session.authenticated && session.user) {
-      bootstrapAuthenticatedApp(session.user);
+      await bootstrapAuthenticatedApp(session);
     } else {
       renderAuthScreen();
     }
@@ -67,10 +74,38 @@ async function initializeApplication() {
   }
 }
 
-function bootstrapAuthenticatedApp(user) {
-  currentUser = user;
-  showAuthenticatedLayout();
-  renderCurrentUser();
+function applySessionState(session) {
+  currentSession = session || null;
+  googleAuthClientId = session?.googleClientId || '';
+  googleAuthReady = Boolean(session?.googleSigninReady);
+  currentUser = session?.user || null;
+  currentWorkspace = session?.activeWorkspace || null;
+  availableWorkspaces = Array.isArray(session?.workspaces) ? session.workspaces : [];
+
+  if (!onboardingState.companyName) {
+    onboardingState.companyName = currentWorkspace?.name?.replace(/\s+Workspace$/i, '') || currentUser?.name || '';
+  }
+}
+
+async function hydrateWorkspaceContext() {
+  if (!currentUser) return;
+
+  try {
+    const workspacePayload = await API.getWorkspaces();
+    currentWorkspace = workspacePayload.activeWorkspace || currentWorkspace;
+    availableWorkspaces = Array.isArray(workspacePayload.workspaces)
+      ? workspacePayload.workspaces
+      : availableWorkspaces;
+    currentPermissions = workspacePayload.permissions || {};
+  } catch (err) {
+    currentPermissions = {};
+  }
+}
+
+async function bootstrapAuthenticatedApp(sessionLike = null) {
+  const session = sessionLike?.authenticated ? sessionLike : await API.getSession();
+  applySessionState(session);
+  await hydrateWorkspaceContext();
 
   if (!authBootstrapped) {
     authBootstrapped = true;
@@ -79,16 +114,30 @@ function bootstrapAuthenticatedApp(user) {
     startReminderChecker();
   }
 
+  handlePostAuthUrlParams();
+
+  if (!currentSession?.onboardingCompleted) {
+    if (productivityInterval) {
+      clearInterval(productivityInterval);
+      productivityInterval = null;
+    }
+    showOnboardingScreen();
+    renderOnboardingScreen();
+    return;
+  }
+
   if (!productivityInterval) {
     startProductivityTracker();
   }
 
-  handlePostAuthUrlParams();
-  loadPage(currentPage || 'dashboard');
+  showAuthenticatedLayout();
+  renderCurrentUser();
+  loadPage(currentPage || 'home');
 }
 
 function showAuthenticatedLayout() {
   document.getElementById('auth-screen')?.classList.remove('active');
+  document.getElementById('onboarding-screen')?.classList.remove('active');
   const appContainer = document.querySelector('.app-container');
   if (appContainer) appContainer.style.display = 'flex';
 }
@@ -96,7 +145,15 @@ function showAuthenticatedLayout() {
 function hideAuthenticatedLayout() {
   const appContainer = document.querySelector('.app-container');
   if (appContainer) appContainer.style.display = 'none';
+  document.getElementById('onboarding-screen')?.classList.remove('active');
   document.getElementById('auth-screen')?.classList.add('active');
+}
+
+function showOnboardingScreen() {
+  document.getElementById('auth-screen')?.classList.remove('active');
+  const appContainer = document.querySelector('.app-container');
+  if (appContainer) appContainer.style.display = 'none';
+  document.getElementById('onboarding-screen')?.classList.add('active');
 }
 
 function handlePostAuthUrlParams() {
@@ -146,11 +203,44 @@ function renderCurrentUser() {
       <button class="btn btn-ghost btn-sm" onclick="logoutUser()">Logout</button>
     </div>
   `;
+
+  const glanceEl = document.getElementById('sidebar-workspace-glance');
+  if (!glanceEl) return;
+
+  const workspaceTypeLabel = currentWorkspace?.type === 'team' ? 'Team workspace' : 'Personal workspace';
+  const roleLabel = currentWorkspace?.role ? String(currentWorkspace.role).replace('_', ' ') : 'member';
+  const options = availableWorkspaces.map((workspace) => `
+    <option value="${workspace.id}" ${workspace.id === currentWorkspace?.id ? 'selected' : ''}>
+      ${escapeHtml(workspace.name)} · ${escapeHtml(workspace.type)}
+    </option>
+  `).join('');
+
+  glanceEl.innerHTML = `
+    <div class="workspace-glance-card">
+      <div class="workspace-glance-header">
+        <span class="workspace-eyebrow">Active workspace</span>
+        <span class="workspace-role-badge">${escapeHtml(roleLabel)}</span>
+      </div>
+      <div class="workspace-glance-name">${escapeHtml(currentWorkspace?.name || 'Workspace')}</div>
+      <div class="workspace-glance-meta">
+        <span class="workspace-type-pill">${escapeHtml(workspaceTypeLabel)}</span>
+        <span>${availableWorkspaces.length} space${availableWorkspaces.length === 1 ? '' : 's'}</span>
+      </div>
+      ${availableWorkspaces.length > 1 ? `
+        <div class="workspace-switcher">
+          <select class="form-select" onchange="switchWorkspace(this.value)">
+            ${options}
+          </select>
+        </div>
+      ` : ''}
+    </div>
+  `;
 }
 
 let authMode = 'login';
 
 function renderAuthScreen() {
+  document.getElementById('onboarding-screen')?.classList.remove('active');
   hideAuthenticatedLayout();
   const authScreen = document.getElementById('auth-screen');
   if (!authScreen) return;
@@ -161,7 +251,7 @@ function renderAuthScreen() {
         <img src="${assetUrl('/images/effect3-logo.png')}" alt="Effect3" class="auth-logo">
         <div>
           <div class="auth-title">Task Tracker</div>
-          <div class="auth-subtitle">Sign in to manage your own tasks, clients, reminders, and productivity data.</div>
+          <div class="auth-subtitle">Sign in to your premium Effect3 workspace for tasks, reminders, productivity, meetings, and collaborative delivery.</div>
         </div>
       </div>
 
@@ -211,12 +301,13 @@ async function submitAuthForm() {
   const name = document.getElementById('auth-name')?.value.trim() || '';
 
   try {
-    const result = authMode === 'signup'
+    await (authMode === 'signup'
       ? await API.signup({ name, email, password })
-      : await API.login({ email, password });
+      : await API.login({ email, password }));
 
     showToast(authMode === 'signup' ? 'Account created!' : 'Signed in!', 'success');
-    bootstrapAuthenticatedApp(result.user);
+    const session = await API.getSession();
+    await bootstrapAuthenticatedApp(session);
   } catch (err) {
     showToast(err.message || 'Authentication failed', 'error');
   }
@@ -249,9 +340,10 @@ function initializeGoogleSignInButton(retryCount = 0) {
 
 async function handleGoogleCredential(response) {
   try {
-    const result = await API.loginWithGoogle({ credential: response.credential });
+    await API.loginWithGoogle({ credential: response.credential });
     showToast('Signed in with Google!', 'success');
-    bootstrapAuthenticatedApp(result.user);
+    const session = await API.getSession();
+    await bootstrapAuthenticatedApp(session);
   } catch (err) {
     showToast(err.message || 'Google sign-in failed', 'error');
   }
@@ -265,6 +357,10 @@ async function logoutUser() {
   }
 
   currentUser = null;
+  currentSession = null;
+  currentWorkspace = null;
+  availableWorkspaces = [];
+  currentPermissions = {};
   lastTrackedApp = '';
   productivityLastSample = null;
   productivityLastSampledAt = 0;
@@ -279,9 +375,163 @@ async function logoutUser() {
 function handleAuthRequired() {
   if (!currentUser) return;
   currentUser = null;
+  currentSession = null;
+  currentWorkspace = null;
+  availableWorkspaces = [];
+  currentPermissions = {};
   if (productivityInterval) clearInterval(productivityInterval);
   productivityInterval = null;
   renderAuthScreen();
+}
+
+function syncOnboardingDraftFromForm() {
+  onboardingState.companyName = document.getElementById('onboarding-company-name')?.value.trim() || onboardingState.companyName;
+  onboardingState.teamName = document.getElementById('onboarding-team-name')?.value.trim() || onboardingState.teamName;
+  onboardingState.employeeCountRange = document.getElementById('onboarding-employee-count')?.value || onboardingState.employeeCountRange;
+}
+
+function setOnboardingMode(mode) {
+  syncOnboardingDraftFromForm();
+  onboardingState.mode = mode;
+  renderOnboardingScreen();
+}
+
+function renderOnboardingScreen() {
+  const onboardingScreen = document.getElementById('onboarding-screen');
+  if (!onboardingScreen || !currentUser) return;
+
+  const isTeam = onboardingState.mode === 'team';
+  const companyName = onboardingState.companyName || currentUser.name || '';
+  const teamName = onboardingState.teamName || `${currentUser.name || 'My'} Core Team`;
+
+  onboardingScreen.innerHTML = `
+    <div class="onboarding-shell">
+      <div class="onboarding-brand">
+        <div class="onboarding-badge">Foundation setup</div>
+        <h1>Build your workspace before the work starts.</h1>
+        <p>We’ll keep this tight: choose how you’re using Effect3, name the workspace, and we’ll open the premium app shell around that decision.</p>
+      </div>
+
+      <div class="onboarding-panel">
+        <div class="onboarding-progress">
+          <span class="is-active">1. Name</span>
+          <span class="is-active">2. Mode</span>
+          <span class="is-active">${isTeam ? '3. Team setup' : '3. Personal space'}</span>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Company or brand name</label>
+          <input
+            type="text"
+            class="form-input"
+            id="onboarding-company-name"
+            value="${escapeHtml(companyName)}"
+            placeholder="Effect3"
+          >
+        </div>
+
+        <div class="setup-mode-grid">
+          <button class="setup-mode-card ${!isTeam ? 'active' : ''}" onclick="setOnboardingMode('personal')">
+            <span class="setup-mode-eyebrow">For myself</span>
+            <strong>Solo founder, freelancer, operator</strong>
+            <p>Own workspace, private tasks, calendar, reminders, and productivity command center.</p>
+          </button>
+          <button class="setup-mode-card ${isTeam ? 'active' : ''}" onclick="setOnboardingMode('team')">
+            <span class="setup-mode-eyebrow">For a team</span>
+            <strong>Company workspace with hierarchy</strong>
+            <p>Shared projects, employee task visibility, leadership dashboard, invites, and premium collaboration.</p>
+          </button>
+        </div>
+
+        ${isTeam ? `
+          <div class="onboarding-team-grid">
+            <div class="form-group">
+              <label class="form-label">Team workspace name</label>
+              <input
+                type="text"
+                class="form-input"
+                id="onboarding-team-name"
+                value="${escapeHtml(teamName)}"
+                placeholder="Effect3 Core"
+              >
+            </div>
+            <div class="form-group">
+              <label class="form-label">Employee count</label>
+              <select class="form-select" id="onboarding-employee-count">
+                ${['1-5', '6-20', '21-50', '51-200', '200+'].map((option) => `
+                  <option value="${option}" ${option === onboardingState.employeeCountRange ? 'selected' : ''}>${option}</option>
+                `).join('')}
+              </select>
+            </div>
+          </div>
+        ` : `
+          <div class="onboarding-personal-confirmation">
+            <div class="premium-note-card">
+              <span class="premium-note-eyebrow">Personal workspace</span>
+              <h3>${escapeHtml(companyName || currentUser.name || 'Your')} Workspace</h3>
+              <p>Your dashboard stays personal-first. You can still create a team workspace later from the Workspace section when you’re ready to invite others.</p>
+            </div>
+          </div>
+        `}
+
+        <div class="onboarding-actions">
+          <button class="btn btn-ghost" onclick="logoutUser()">Sign out</button>
+          <button class="btn btn-primary" onclick="completeOnboardingFlow()">
+            ${isTeam ? 'Create team workspace' : 'Enter my workspace'}
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+async function completeOnboardingFlow() {
+  syncOnboardingDraftFromForm();
+
+  if (!onboardingState.companyName) {
+    showToast('Add your company or brand name first', 'warning');
+    return;
+  }
+
+  if (onboardingState.mode === 'team' && !onboardingState.teamName) {
+    showToast('Add a team workspace name', 'warning');
+    return;
+  }
+
+  const payload = onboardingState.mode === 'team'
+    ? {
+        mode: 'team',
+        companyName: onboardingState.companyName,
+        employeeCountRange: onboardingState.employeeCountRange,
+        teamName: onboardingState.teamName
+      }
+    : {
+        mode: 'personal',
+        companyName: onboardingState.companyName
+      };
+
+  try {
+    await API.completeOnboarding(payload);
+    const session = await API.getSession();
+    showToast('Workspace ready', 'success');
+    await bootstrapAuthenticatedApp(session);
+  } catch (err) {
+    showToast(err.message || 'Failed to complete onboarding', 'error');
+  }
+}
+
+async function switchWorkspace(workspaceId) {
+  const targetId = Number.parseInt(workspaceId, 10);
+  if (!targetId || targetId === currentWorkspace?.id) return;
+
+  try {
+    await API.switchWorkspace(targetId);
+    const session = await API.getSession();
+    showToast('Workspace switched', 'success');
+    await bootstrapAuthenticatedApp(session);
+  } catch (err) {
+    showToast(err.message || 'Failed to switch workspace', 'error');
+  }
 }
 
 // ---- Service Worker ----
@@ -341,18 +591,29 @@ function setupNavigation() {
 function loadPage(page) {
   if (!currentUser) return;
 
-  currentPage = page;
-  document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
-  document.querySelector(`.nav-item[data-page="${page}"]`)?.classList.add('active');
-  document.querySelectorAll('.page-section').forEach(s => s.classList.remove('active'));
-  document.getElementById(`page-${page}`)?.classList.add('active');
+  const normalizedPage = ({
+    dashboard: 'home',
+    tasks: 'my-tasks',
+    settings: 'workspace'
+  })[page] || page;
 
-  switch (page) {
-    case 'dashboard': loadDashboard(); break;
-    case 'tasks': loadTasks(); break;
+  currentPage = normalizedPage;
+  document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+  document.querySelector(`.nav-item[data-page="${normalizedPage}"]`)?.classList.add('active');
+  document.querySelectorAll('.page-section').forEach(s => s.classList.remove('active'));
+  document.getElementById(`page-${normalizedPage}`)?.classList.add('active');
+
+  switch (normalizedPage) {
+    case 'home': loadDashboard(); break;
+    case 'my-tasks': loadTasks(); break;
+    case 'projects': loadProjectsPage(); break;
+    case 'calendar': loadCalendarPage(); break;
+    case 'inbox': loadInboxPage(); break;
+    case 'workspace': loadSettings(); break;
+    case 'meeting-notes': loadMeetingNotesPage(); break;
     case 'clients': loadClients(); break;
     case 'productivity': loadProductivity(); break;
-    case 'settings': loadSettings(); break;
+    default: loadDashboard(); break;
   }
 }
 
@@ -371,48 +632,74 @@ function getMotivation(daysLeft, clientsClosed, target) {
 // ============================================
 async function loadDashboard() {
   try {
-    dashboardData = await API.getDashboard();
-    renderDashboard(dashboardData);
+    const [dashboard, reminders, productivity] = await Promise.all([
+      API.getDashboard(),
+      API.getReminders().catch(() => []),
+      API.getProductivityToday().catch(() => ({ stats: [], topApps: [] }))
+    ]);
+    dashboardData = dashboard;
+    renderDashboard(dashboard, reminders, productivity);
   } catch (err) {
     showToast('Failed to load dashboard', 'error');
   }
 }
 
-function renderDashboard(data) {
-  const container = document.getElementById('page-dashboard');
+function renderDashboard(data, reminders = [], productivity = { stats: [], topApps: [] }) {
+  const container = document.getElementById('page-home');
   const { campaign, tasks, clients, categoryStats, todayTasks } = data;
+  const productive = productivity.stats.find((entry) => entry.category === 'productive');
+  const distraction = productivity.stats.find((entry) => entry.category === 'distraction');
+  const focusMinutes = productive?.total_minutes || 0;
+  const distractionMinutes = distraction?.total_minutes || 0;
 
   container.innerHTML = `
     <div class="page-header">
-      <h2>Dashboard</h2>
+      <div>
+        <div class="section-kicker">Personal-first command center</div>
+        <h2>Home</h2>
+      </div>
       <div class="header-actions">
         <button class="btn btn-primary" onclick="openTaskModal()">+ Add Task</button>
-        <button class="btn btn-secondary" onclick="openClientModal()">+ Add Client</button>
+        <button class="btn btn-secondary" onclick="loadPage('clients')">Client Pipeline</button>
+        <button class="btn btn-secondary" onclick="loadPage('productivity')">Focus Monitor</button>
       </div>
     </div>
 
-    <div class="motivation-bar">${getMotivation(campaign.daysLeft, clients.closed, campaign.targetClients)}</div>
-
-    <!-- Countdown -->
-    <div class="countdown-hero">
-      <div class="countdown-section">
-        <div class="countdown-number">${campaign.daysLeft}</div>
-        <div class="countdown-label">Days Left</div>
+    <div class="premium-hero">
+      <div class="premium-hero-copy">
+        <div class="premium-badge">${escapeHtml(currentWorkspace?.type === 'team' ? 'Team workspace live' : 'Personal workspace live')}</div>
+        <h3>${getMotivation(campaign.daysLeft, clients.closed, campaign.targetClients)}</h3>
+        <p>
+          ${escapeHtml(currentWorkspace?.name || 'Workspace')} is your execution layer. My Tasks keeps personal work clean, while Projects, Calendar, Inbox, and Meeting Notes open as dedicated collaboration surfaces.
+        </p>
+        <div class="premium-hero-actions">
+          <button class="btn btn-primary" onclick="loadPage('my-tasks')">Open My Tasks</button>
+          <button class="btn btn-secondary" onclick="loadPage('projects')">Open Projects</button>
+        </div>
       </div>
-      <div class="countdown-section">
-        <div class="countdown-number" style="color: ${clients.closed >= campaign.targetClients ? 'var(--success)' : 'var(--orange)'}">${clients.closed}/${campaign.targetClients}</div>
-        <div class="countdown-label">Clients Closed</div>
-      </div>
-      <div class="countdown-section">
-        <div class="countdown-number">${tasks.progress}%</div>
-        <div class="countdown-label">Tasks Done</div>
+      <div class="premium-hero-stats">
+        <div class="premium-metric">
+          <span>Days left</span>
+          <strong>${campaign.daysLeft}</strong>
+        </div>
+        <div class="premium-metric">
+          <span>Closed clients</span>
+          <strong>${clients.closed}/${campaign.targetClients}</strong>
+        </div>
+        <div class="premium-metric">
+          <span>Focus minutes today</span>
+          <strong>${focusMinutes}m</strong>
+        </div>
+        <div class="premium-metric">
+          <span>Distraction minutes</span>
+          <strong>${distractionMinutes}m</strong>
+        </div>
       </div>
     </div>
 
-    <!-- Stats -->
     <div class="stats-grid">
       <div class="stat-card">
-        <div class="stat-label">Total Tasks</div>
+        <div class="stat-label">Execution Progress</div>
         <div class="stat-value">${tasks.total}</div>
         <div class="progress-bar"><div class="progress-fill" style="width: ${tasks.progress}%"></div></div>
       </div>
@@ -433,11 +720,25 @@ function renderDashboard(data) {
       </div>
     </div>
 
-    <div class="grid-3">
-      <!-- Today's Tasks -->
+    <div class="signal-strip">
+      <div class="signal-pill">
+        <span class="signal-dot success"></span>
+        <span>${todayTasks.filter((task) => task.status !== 'completed').length} tasks still moving today</span>
+      </div>
+      <div class="signal-pill">
+        <span class="signal-dot warning"></span>
+        <span>${reminders.length} live reminder${reminders.length === 1 ? '' : 's'} queued</span>
+      </div>
+      <div class="signal-pill">
+        <span class="signal-dot ${currentWorkspace?.type === 'team' ? 'success' : 'pending'}"></span>
+        <span>${escapeHtml(currentWorkspace?.type === 'team' ? 'Team collaboration rails enabled' : 'Personal focus shell active')}</span>
+      </div>
+    </div>
+
+    <div class="grid-3 premium-grid">
       <div class="card">
         <div class="card-header">
-          <span class="card-title">📋 Today's Tasks</span>
+          <span class="card-title">Today&apos;s execution lane</span>
           <span style="font-size:12px;color:var(--text-muted)">${todayTasks.filter(t => t.status === 'completed').length}/${todayTasks.length} done</span>
         </div>
         <div class="task-list" id="today-tasks">
@@ -446,13 +747,67 @@ function renderDashboard(data) {
         </div>
       </div>
 
-      <!-- Category Progress -->
       <div class="card">
         <div class="card-header">
-          <span class="card-title">📊 By Category</span>
+          <span class="card-title">Category mix</span>
         </div>
         <div class="category-stats">
           ${renderCategoryStats(categoryStats)}
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">Reminder horizon</span>
+        </div>
+        <div class="signal-stack">
+          ${renderReminderPreview(reminders)}
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">Leadership birdview</span>
+        </div>
+        <div class="premium-list">
+          <div class="premium-list-row">
+            <strong>My Tasks</strong>
+            <span>${tasks.pending} active items still require execution.</span>
+          </div>
+          <div class="premium-list-row">
+            <strong>Projects</strong>
+            <span>Create a project hub next to unlock kanban, timeline, blockers, and announcements.</span>
+          </div>
+          <div class="premium-list-row">
+            <strong>Inbox</strong>
+            <span>Assignment notifications, reminders, and invite activity will consolidate here.</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">Command center</span>
+        </div>
+        <div class="command-grid">
+          <button class="command-card" onclick="openTaskModal()">
+            <span>Create task</span>
+            <strong>Start personal execution</strong>
+          </button>
+          <button class="command-card" onclick="openClientModal()">
+            <span>Add client</span>
+            <strong>Keep revenue pipeline moving</strong>
+          </button>
+          <button class="command-card" onclick="loadPage('calendar')">
+            <span>Open calendar</span>
+            <strong>See reminders, meetings, sync rails</strong>
+          </button>
+          <button class="command-card" onclick="loadPage('workspace')">
+            <span>Workspace settings</span>
+            <strong>Manage integrations and space controls</strong>
+          </button>
         </div>
       </div>
     </div>
@@ -461,6 +816,25 @@ function renderDashboard(data) {
   // Update sidebar countdown
   const sidebarDays = document.getElementById('sidebar-days-left');
   if (sidebarDays) sidebarDays.textContent = campaign.daysLeft;
+}
+
+function renderReminderPreview(reminders = []) {
+  if (!Array.isArray(reminders) || reminders.length === 0) {
+    return `
+      <div class="premium-note-card muted">
+        <span class="premium-note-eyebrow">Quiet window</span>
+        <h3>No reminder pressure right now</h3>
+        <p>Upcoming due dates and event nudges will surface here automatically as the calendar layer grows.</p>
+      </div>
+    `;
+  }
+
+  return reminders.slice(0, 4).map((reminder) => `
+    <div class="premium-list-row">
+      <strong>${escapeHtml(reminder.task_title || reminder.message || 'Reminder')}</strong>
+      <span>${escapeHtml(reminder.message || 'Deadline reminder scheduled')}</span>
+    </div>
+  `).join('');
 }
 
 function renderTaskItem(task) {
@@ -537,15 +911,44 @@ async function loadTasks(filter = {}) {
 }
 
 function renderTasksPage(tasks, activeFilter = {}) {
-  const container = document.getElementById('page-tasks');
+  const container = document.getElementById('page-my-tasks');
   const categories = ['all', 'content', 'linkedin', 'reddit', 'instagram', 'facebook', 'leadgen', 'other'];
   const statuses = ['all', 'pending', 'in_progress', 'completed'];
+  const personalTasks = tasks.filter((task) => !task.assigned_by_user_id);
+  const assignedTasks = tasks.filter((task) => task.assigned_by_user_id);
+  const lockedTasks = tasks.filter((task) => task.deadline_locked);
 
   container.innerHTML = `
     <div class="page-header">
-      <h2>All Tasks</h2>
+      <div>
+        <div class="section-kicker">Execution center</div>
+        <h2>My Tasks</h2>
+      </div>
       <div class="header-actions">
         <button class="btn btn-primary" onclick="openTaskModal()">+ Add Task</button>
+      </div>
+    </div>
+
+    <div class="stats-grid compact">
+      <div class="stat-card">
+        <div class="stat-label">Visible tasks</div>
+        <div class="stat-value">${tasks.length}</div>
+        <div class="stat-sub">Across personal and assigned work</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Self-created</div>
+        <div class="stat-value orange">${personalTasks.length}</div>
+        <div class="stat-sub">Editable deadlines and reminders</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Assigned by others</div>
+        <div class="stat-value">${assignedTasks.length}</div>
+        <div class="stat-sub">Moves into project and leadership views</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Locked deadlines</div>
+        <div class="stat-value ${lockedTasks.length ? 'warning' : ''}">${lockedTasks.length}</div>
+        <div class="stat-sub">Protected by role hierarchy</div>
       </div>
     </div>
 
@@ -908,6 +1311,202 @@ function getHostnameFromUrl(value) {
 }
 
 // ============================================
+// PREMIUM SHELL PLACEHOLDERS
+// ============================================
+function renderPlaceholderStack(items = []) {
+  return items.map((item) => `
+    <div class="premium-list-row">
+      <strong>${escapeHtml(item.title)}</strong>
+      <span>${escapeHtml(item.description)}</span>
+    </div>
+  `).join('');
+}
+
+function loadProjectsPage() {
+  const container = document.getElementById('page-projects');
+  container.innerHTML = `
+    <div class="page-header">
+      <div>
+        <div class="section-kicker">Collaboration hub</div>
+        <h2>Projects</h2>
+      </div>
+      <div class="header-actions">
+        <button class="btn btn-primary" ${currentPermissions.canCreateProjects ? '' : 'disabled'}>+ Create Project</button>
+      </div>
+    </div>
+
+    <div class="premium-hero slim">
+      <div class="premium-hero-copy">
+        <div class="premium-badge">Projects are your shared delivery room</div>
+        <h3>Kanban, table, timeline, birdview, blockers, announcements, help requests, and project chat all converge here.</h3>
+        <p>This shell is ready for the next track. The workspace layer already knows who can create projects and who can assign work.</p>
+      </div>
+    </div>
+
+    <div class="grid-3 premium-grid">
+      <div class="card">
+        <div class="card-header"><span class="card-title">Board architecture</span></div>
+        <div class="premium-list">
+          ${renderPlaceholderStack([
+            { title: 'Kanban lanes', description: 'Track task flow by status, blocker state, or owner.' },
+            { title: 'Table and timeline', description: 'Switch view modes like Notion without losing task context.' },
+            { title: 'Birdview dashboard', description: 'Leadership sees project health, completion risk, and bottlenecks.' }
+          ])}
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><span class="card-title">Collaboration rails</span></div>
+        <div class="premium-list">
+          ${renderPlaceholderStack([
+            { title: 'Announcements', description: 'Managers, leads, and bosses can push deadline or client feedback changes.' },
+            { title: 'Help requests', description: 'Employees can raise visible requests for support from teammates.' },
+            { title: 'Chat to task', description: 'Convert a discussion line directly into a project task.' }
+          ])}
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><span class="card-title">Client-safe layer</span></div>
+        <div class="premium-list">
+          ${renderPlaceholderStack([
+            { title: 'Read-only portal', description: 'Clients only see polished project progress and active contributors.' },
+            { title: 'No internal noise', description: 'Internal chat, hidden tasks, and private employee notes stay private.' },
+            { title: 'Premium presentation', description: 'Status, timeline, and milestones will render in a client-grade view.' }
+          ])}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+async function loadCalendarPage() {
+  const container = document.getElementById('page-calendar');
+  const [settings, calStatus, notionStatus] = await Promise.all([
+    API.getSettings().catch(() => ({})),
+    API.getCalendarStatus().catch(() => ({ connected: false, hasCredentials: false })),
+    API.getNotionStatus().catch(() => ({ connected: false, authorized: false }))
+  ]);
+
+  container.innerHTML = `
+    <div class="page-header">
+      <div>
+        <div class="section-kicker">Time orchestration</div>
+        <h2>Calendar</h2>
+      </div>
+      <div class="header-actions">
+        <button class="btn btn-primary">+ New event</button>
+        <button class="btn btn-secondary" onclick="loadPage('workspace')">Manage sync</button>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-header"><span class="card-title">Calendar fabric</span></div>
+        <div class="premium-list">
+          ${renderPlaceholderStack([
+            { title: 'App-owned calendar', description: 'Personal events, deadlines, and workspace meetings live inside Effect3.' },
+            { title: 'Default deadline reminders', description: 'Task due dates trigger reminders three days before by default.' },
+            { title: 'Invite surfaces', description: 'Managers can add teammates to events and the app will notify them instantly.' }
+          ])}
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><span class="card-title">Integration rails</span></div>
+        <div class="premium-list">
+          ${renderPlaceholderStack([
+            { title: 'Google Calendar', description: calStatus.connected ? 'Connected on this workspace owner account.' : 'Not connected yet for this session.' },
+            { title: 'Apple Reminders', description: settings.apple_reminders_connected ? 'Apple Reminders sync is available.' : 'Apple Reminders is still off.' },
+            { title: 'Notion Calendar path', description: notionStatus.connected ? 'Notion target database selected.' : 'Connect Notion to make dated items appear in Notion Calendar.' }
+          ])}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+async function loadInboxPage() {
+  const container = document.getElementById('page-inbox');
+  const [tasks, reminders] = await Promise.all([
+    API.getTasks({ status: 'pending' }).catch(() => []),
+    API.getReminders().catch(() => [])
+  ]);
+
+  container.innerHTML = `
+    <div class="page-header">
+      <div>
+        <div class="section-kicker">Activity feed</div>
+        <h2>Inbox</h2>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-header"><span class="card-title">Notifications to centralize</span></div>
+        <div class="premium-list">
+          ${renderPlaceholderStack([
+            { title: 'New assignments', description: `${tasks.length} active pending task${tasks.length === 1 ? '' : 's'} are visible now.` },
+            { title: 'Meeting invites', description: 'Upcoming event invites, updates, and mentions will consolidate here.' },
+            { title: 'Help requests', description: 'Cross-team support requests will show up with action controls.' }
+          ])}
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><span class="card-title">Reminder pressure</span></div>
+        <div class="premium-list">
+          ${reminders.length ? renderReminderPreview(reminders) : `
+            <div class="premium-note-card muted">
+              <span class="premium-note-eyebrow">Quiet inbox</span>
+              <h3>No reminder alerts waiting</h3>
+              <p>Assignments, announcements, and project asks will surface here when those tracks go live.</p>
+            </div>
+          `}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function loadMeetingNotesPage() {
+  const container = document.getElementById('page-meeting-notes');
+  container.innerHTML = `
+    <div class="page-header">
+      <div>
+        <div class="section-kicker">Shared memory</div>
+        <h2>Meeting Notes</h2>
+      </div>
+      <div class="header-actions">
+        <button class="btn btn-primary">+ New Meeting Note</button>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-header"><span class="card-title">How this will work</span></div>
+        <div class="premium-list">
+          ${renderPlaceholderStack([
+            { title: 'Multi-person note sessions', description: 'Managers and teammates can contribute to the same meeting note live.' },
+            { title: 'Meeting-linked memory', description: 'Notes can attach to a specific calendar event or project meeting.' },
+            { title: 'Reusable decisions', description: 'Action lines can convert into tasks or project updates without copy-paste.' }
+          ])}
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><span class="card-title">Premium presence layer</span></div>
+        <div class="presence-row">
+          <span class="presence-pill"><span class="presence-dot"></span> ${escapeHtml(currentUser?.name || 'You')}</span>
+          <span class="presence-pill"><span class="presence-dot idle"></span> Teammate pulse</span>
+          <span class="presence-pill"><span class="presence-dot warn"></span> Needs review</span>
+        </div>
+        <div class="premium-note-card">
+          <span class="premium-note-eyebrow">Next track</span>
+          <h3>Structured meeting memory, not loose docs.</h3>
+          <p>The section shell is ready. The next implementation track will add collaborative editors, associated meetings, and action extraction into tasks.</p>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+// ============================================
 // SETTINGS PAGE
 // ============================================
 async function loadSettings() {
@@ -955,8 +1554,10 @@ function escapeHtml(value = '') {
 }
 
 function renderSettingsPage(settings, calStatus, notionStatus) {
-  const container = document.getElementById('page-settings');
+  const container = document.getElementById('page-workspace');
   const canManageIntegrations = currentUser?.role === 'owner';
+  const canManageWorkspace = Boolean(currentPermissions.canManageWorkspace);
+  const canManageInvites = Boolean(currentPermissions.canManageInvites);
   const googleStatusClass = calStatus.connected ? 'connected' : calStatus.hasCredentials ? 'pending' : 'disconnected';
   const googleStatusLabel = calStatus.connected ? 'Connected' : calStatus.hasCredentials ? 'Ready to connect' : 'Setup required';
   const notionStatusClass = notionStatus.connected ? 'connected' : notionStatus.authorized ? 'pending' : notionStatus.hasOAuthConfig ? 'pending' : 'disconnected';
@@ -989,7 +1590,68 @@ function renderSettingsPage(settings, calStatus, notionStatus) {
 
   container.innerHTML = `
     <div class="page-header">
-      <h2>Settings</h2>
+      <div>
+        <div class="section-kicker">Workspace controls</div>
+        <h2>Workspace</h2>
+      </div>
+    </div>
+
+    <div class="grid-2" style="margin-bottom:20px">
+      <div class="card">
+        <div class="card-header"><span class="card-title">Workspace identity</span></div>
+        <div class="premium-note-card">
+          <span class="premium-note-eyebrow">${escapeHtml(currentWorkspace?.type === 'team' ? 'Team space' : 'Personal space')}</span>
+          <h3>${escapeHtml(currentWorkspace?.name || 'Workspace')}</h3>
+          <p>You are currently inside the ${escapeHtml(currentWorkspace?.type || 'workspace')} context with the role <strong>${escapeHtml((currentWorkspace?.role || 'member').replace('_', ' '))}</strong>.</p>
+        </div>
+        <div class="premium-list" style="margin-top:16px">
+          ${renderPlaceholderStack([
+            { title: 'Project permissions', description: canManageWorkspace ? 'You can configure workspace-level controls and team rails.' : 'Workspace-wide changes are managed by an owner or admin.' },
+            { title: 'Task assignment', description: currentPermissions.canAssignTasks ? 'You can assign work in future collaboration tracks.' : 'Assignments will still be visible when they come from leadership.' },
+            { title: 'Announcements', description: currentPermissions.canPostAnnouncements ? 'Announcement controls are enabled for your role.' : 'Announcement publishing is restricted on this membership.' }
+          ])}
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><span class="card-title">Invite teammates</span></div>
+        ${canManageInvites ? `
+          <div class="form-group">
+            <label class="form-label">Invite email</label>
+            <input type="email" class="form-input" id="workspace-invite-email" placeholder="teammate@company.com">
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label class="form-label">Invite type</label>
+              <select class="form-select" id="workspace-invite-type">
+                <option value="email">Email invite</option>
+                <option value="link">Shareable link</option>
+                <option value="code">Join code</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Role</label>
+              <select class="form-select" id="workspace-invite-role">
+                <option value="employee">Employee</option>
+                <option value="manager">Manager</option>
+                <option value="team_lead">Team lead</option>
+                <option value="admin">Admin</option>
+              </select>
+            </div>
+          </div>
+          <div class="integration-actions-row">
+            <input type="text" class="form-input" id="workspace-invite-title" placeholder="Optional title, for example Design Lead">
+            <button class="btn btn-primary" onclick="createWorkspaceInviteFlow()">Create invite</button>
+          </div>
+          <div class="integration-subtle" id="workspace-invite-result">Generate an email invite, shareable link, or join code from this panel.</div>
+        ` : `
+          <div class="premium-note-card muted">
+            <span class="premium-note-eyebrow">Restricted</span>
+            <h3>Invite controls are limited on this role.</h3>
+            <p>Workspace owners and admins can create invitation links, email invites, and join codes here.</p>
+          </div>
+        `}
+      </div>
     </div>
 
     <div class="card" style="margin-bottom:20px">
@@ -1177,6 +1839,27 @@ function renderSettingsPage(settings, calStatus, notionStatus) {
   `;
 }
 
+async function createWorkspaceInviteFlow() {
+  const email = document.getElementById('workspace-invite-email')?.value.trim() || '';
+  const inviteType = document.getElementById('workspace-invite-type')?.value || 'email';
+  const role = document.getElementById('workspace-invite-role')?.value || 'employee';
+  const title = document.getElementById('workspace-invite-title')?.value.trim() || '';
+
+  try {
+    const result = await API.createWorkspaceInvite({ email, inviteType, role, title });
+    const invite = result.invite;
+    const resultEl = document.getElementById('workspace-invite-result');
+    if (resultEl) {
+      resultEl.innerHTML = invite.inviteType === 'email' && invite.email
+        ? `Invite created for <strong>${escapeHtml(invite.email)}</strong>. Join code: <code>${escapeHtml(invite.inviteCode)}</code>`
+        : `Share this ${escapeHtml(invite.inviteType)} code with your teammate: <code>${escapeHtml(invite.inviteCode)}</code>`;
+    }
+    showToast('Invite created', 'success');
+  } catch (err) {
+    showToast(err.message || 'Failed to create invite', 'error');
+  }
+}
+
 async function saveSettings() {
   try {
     await API.updateSettings({
@@ -1186,7 +1869,7 @@ async function saveSettings() {
       start_date: document.getElementById('set-start').value
     });
     showToast('Settings saved!', 'success');
-    loadDashboard();
+    loadSettings();
   } catch (err) {
     showToast('Failed to save settings', 'error');
   }
@@ -1309,7 +1992,7 @@ async function loadNotionSources() {
   notionDraftDatabaseId = databaseId;
   notionSourceQuery = query;
   notionSourceLookupInFlight = true;
-  if (currentPage === 'settings') loadSettings();
+  if (currentPage === 'workspace') loadSettings();
 
   try {
     const result = await API.searchNotionSources({ token, query });
@@ -1325,7 +2008,7 @@ async function loadNotionSources() {
     showToast(err.message || 'Failed to fetch Notion databases', 'error');
   } finally {
     notionSourceLookupInFlight = false;
-    if (currentPage === 'settings') loadSettings();
+    if (currentPage === 'workspace') loadSettings();
   }
 }
 
