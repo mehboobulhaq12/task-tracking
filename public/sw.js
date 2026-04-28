@@ -1,4 +1,4 @@
-const CACHE_NAME = 'effect3-tracker-v3';
+const CACHE_NAME = 'effect3-tracker-v4';
 const APP_ROOT = new URL('./', self.location.href);
 const APP_PATH = APP_ROOT.pathname.replace(/\/$/, '');
 const ASSETS = ['', 'index.html', 'css/style.css', 'js/app.js', 'js/api.js', 'manifest.json']

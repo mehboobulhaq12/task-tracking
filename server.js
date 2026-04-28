@@ -17,6 +17,7 @@ const { ensureUserSettings } = require('./services/userStore');
 const { queueUserSheetsSync } = require('./services/googleSheetsSync');
 const { ALLOWED_ORIGINS, BASE_PATH, PUBLIC_API_ORIGIN, withBasePath } = require('./services/appConfig');
 const { attachWorkspaceContext } = require('./services/workspaceStore');
+const { getDailyLineupSummary, rebalanceDailyLineup } = require('./services/dailyLineup');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -96,6 +97,10 @@ app.put(withBasePath('/api/settings'), (req, res) => {
     SET campaign_name = ?, target_clients = ?, campaign_days = ?, start_date = ?, updated_at = datetime('now', 'localtime')
     WHERE user_id = ?
   `).run(campaign_name, target_clients, campaign_days, start_date, req.user.id);
+  rebalanceDailyLineup({
+    userId: req.user.id,
+    activeWorkspaceId: req.activeWorkspace?.id || null
+  });
   queueUserSheetsSync(req.user.id);
   res.json({ success: true });
 });
@@ -134,8 +139,8 @@ app.get(withBasePath('/api/dashboard'), (req, res) => {
 
   const todayTasks = db.prepare(`
     SELECT * FROM tasks 
-    WHERE user_id = ? AND date(due_date) = date('now', 'localtime')
-    ORDER BY priority DESC, created_at DESC
+    WHERE user_id = ? AND planned_date = date('now', 'localtime')
+    ORDER BY lineup_order ASC, priority DESC, created_at DESC
   `).all(req.user.id);
 
   const recentActivity = db.prepare(`
@@ -144,6 +149,11 @@ app.get(withBasePath('/api/dashboard'), (req, res) => {
     ORDER BY updated_at DESC 
     LIMIT 10
   `).all(req.user.id);
+
+  const dailyLineup = getDailyLineupSummary({
+    userId: req.user.id,
+    activeWorkspaceId: req.activeWorkspace?.id || null
+  });
 
   res.json({
     campaign: {
@@ -168,7 +178,8 @@ app.get(withBasePath('/api/dashboard'), (req, res) => {
     },
     categoryStats,
     todayTasks,
-    recentActivity
+    recentActivity,
+    dailyLineup
   });
 });
 

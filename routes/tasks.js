@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const db = require('../db/database');
 const { queueUserSheetsSync } = require('../services/googleSheetsSync');
+const { deferTaskToNextLineup, getDailyLineupSummary, rebalanceDailyLineup } = require('../services/dailyLineup');
 
 function getWorkspaceFilter(req) {
   if (!req.activeWorkspace?.id) {
@@ -32,6 +33,38 @@ router.get('/', (req, res) => {
   query += ' ORDER BY due_date ASC, priority DESC, created_at DESC';
   const tasks = db.prepare(query).all(...params);
   res.json(tasks);
+});
+
+router.get('/planner/today', (req, res) => {
+  const summary = getDailyLineupSummary({
+    userId: req.user.id,
+    activeWorkspaceId: req.activeWorkspace?.id || null
+  });
+  res.json(summary);
+});
+
+router.post('/planner/rebalance', (req, res) => {
+  const result = rebalanceDailyLineup({
+    userId: req.user.id,
+    activeWorkspaceId: req.activeWorkspace?.id || null
+  });
+  queueUserSheetsSync(req.user.id);
+  res.json(result);
+});
+
+router.post('/planner/defer/:id', (req, res) => {
+  const summary = deferTaskToNextLineup({
+    userId: req.user.id,
+    taskId: req.params.id,
+    activeWorkspaceId: req.activeWorkspace?.id || null
+  });
+
+  if (!summary) {
+    return res.status(404).json({ error: 'Task not found' });
+  }
+
+  queueUserSheetsSync(req.user.id);
+  res.json(summary);
 });
 
 // Get single task
@@ -82,6 +115,10 @@ router.post('/', (req, res) => {
     WHERE id = ?
       AND ${workspaceFilter.clause}
   `).get(result.lastInsertRowid, ...workspaceFilter.params);
+  rebalanceDailyLineup({
+    userId: req.user.id,
+    activeWorkspaceId: req.activeWorkspace?.id || null
+  });
   queueUserSheetsSync(req.user.id);
   res.status(201).json(task);
 });
@@ -132,6 +169,10 @@ router.put('/:id', (req, res) => {
     WHERE id = ?
       AND ${workspaceFilter.clause}
   `).get(req.params.id, ...workspaceFilter.params);
+  rebalanceDailyLineup({
+    userId: req.user.id,
+    activeWorkspaceId: req.activeWorkspace?.id || null
+  });
   queueUserSheetsSync(req.user.id);
   res.json(task);
 });
@@ -145,6 +186,10 @@ router.delete('/:id', (req, res) => {
       AND ${workspaceFilter.clause}
   `).run(req.params.id, ...workspaceFilter.params);
   if (result.changes === 0) return res.status(404).json({ error: 'Task not found' });
+  rebalanceDailyLineup({
+    userId: req.user.id,
+    activeWorkspaceId: req.activeWorkspace?.id || null
+  });
   queueUserSheetsSync(req.user.id);
   res.json({ success: true });
 });
@@ -165,6 +210,10 @@ router.post('/bulk-status', (req, res) => {
     }
   });
   transaction(ids);
+  rebalanceDailyLineup({
+    userId: req.user.id,
+    activeWorkspaceId: req.activeWorkspace?.id || null
+  });
   queueUserSheetsSync(req.user.id);
   res.json({ success: true, updated: ids.length });
 });

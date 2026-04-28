@@ -67,6 +67,9 @@ const API = {
   createTask(data) { return this.request('/api/tasks', { method: 'POST', body: JSON.stringify(data) }); },
   updateTask(id, data) { return this.request(`/api/tasks/${id}`, { method: 'PUT', body: JSON.stringify(data) }); },
   deleteTask(id) { return this.request(`/api/tasks/${id}`, { method: 'DELETE' }); },
+  getTodayLineup() { return this.request('/api/tasks/planner/today'); },
+  rebalanceLineup() { return this.request('/api/tasks/planner/rebalance', { method: 'POST' }); },
+  deferTask(id) { return this.request(`/api/tasks/planner/defer/${id}`, { method: 'POST' }); },
 
   // Goals
   getGoals(filters = {}) {
